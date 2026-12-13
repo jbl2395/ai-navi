@@ -4319,7 +4319,8 @@ var LIVE_END_DRAIN_MAX_MS= 5000;    // end_session後、AIの挨拶を言い終�
 
 var LIVE={active:false, ready:false, isNav:false, ws:null, ctx:null, stream:null, srcNode:null, procNode:null, sinkNode:null,
   outGain:null, playHead:0, playing:[], lastActivity:0, startedAt:0, idleTimer:null, connTimer:null,
-  cands:[], userText:'', navSpeaking:false, navSpeakTimer:null, ending:false, fellBack:false, sessionSeq:0};
+  cands:[], userText:'', navSpeaking:false, navSpeakTimer:null, ending:false, fellBack:false, sessionSeq:0,
+  dg:{tx:0, rx:0, rxa:0, play:0, note:''}, greetTimer:null, _tapHook:null};
 
 function liveSettings(){
   var s=loadSt();
@@ -4364,6 +4365,7 @@ function liveStart(isNav){
   var seq=++LIVE.sessionSeq;
   LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
   LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
+  LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
   liveUiOn();
   try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
   // AudioContext はユーザー操作(タップ)の中で作る（iOSの再生権・マイク権のため）
@@ -4379,6 +4381,7 @@ function liveStart(isNav){
   .then(function(stream){
     if(seq!==LIVE.sessionSeq||!LIVE.active){ stream.getTracks().forEach(function(t){t.stop();}); return; }
     LIVE.stream=stream;
+    liveResumeAudio();
     liveConnect(key, cfg, seq);
   })
   .catch(function(){ if(seq===LIVE.sessionSeq) liveFail('mic'); });
@@ -4389,6 +4392,7 @@ function liveConnect(key, cfg, seq){
   var ws;
   try{ ws=new WebSocket(LIVE_WS_BASE+'?key='+encodeURIComponent(key)); }catch(e){ liveFail('ws'); return; }
   LIVE.ws=ws;
+  try{ ws.binaryType='arraybuffer'; }catch(e){} // ★受信をArrayBufferに統一（Blobの非同期読み出しで順序が乱れないように）
   ws.onopen=function(){
     if(seq!==LIVE.sessionSeq) return;
     var model=cfg.model.indexOf('models/')===0?cfg.model:('models/'+cfg.model);
@@ -4437,7 +4441,7 @@ function liveFail(why, reason){
 // セッション終了（音声・WebSocket・マイクをすべて解放）
 function liveStop(why){
   if(!LIVE.active && !LIVE.ws && !LIVE.stream) return;
-  try{_navLog('live-stop',{w:why||'',sec:Math.round((Date.now()-LIVE.startedAt)/1000)});}catch(e){}
+  try{_navLog('live-stop',{w:why||'',sec:Math.round((Date.now()-LIVE.startedAt)/1000),tx:LIVE.dg.tx,rx:LIVE.dg.rx,rxa:LIVE.dg.rxa,pl:LIVE.dg.play,ac:LIVE.ctx?LIVE.ctx.state:'none',n:LIVE.dg.note});}catch(e){}
   LIVE.sessionSeq++; // 以後の受信・コールバックを無効化
   liveCleanup();
   LIVE.active=false; LIVE.ready=false; LIVE.ending=false;
@@ -4449,6 +4453,10 @@ function liveStop(why){
 
 function liveCleanup(){
   if(LIVE.idleTimer){ clearInterval(LIVE.idleTimer); LIVE.idleTimer=null; }
+  if(LIVE.greetTimer){ clearTimeout(LIVE.greetTimer); LIVE.greetTimer=null; }
+  if(LIVE._tapHook){ document.removeEventListener('touchend', LIVE._tapHook, true); document.removeEventListener('click', LIVE._tapHook, true); LIVE._tapHook=null; }
+  LIVE._navTapShown=false;
+  try{ var _dd=document.getElementById('live-diag'); if(_dd) _dd.textContent=''; }catch(e){}
   if(LIVE.connTimer){ clearTimeout(LIVE.connTimer); LIVE.connTimer=null; }
   if(LIVE.navSpeakTimer){ clearTimeout(LIVE.navSpeakTimer); LIVE.navSpeakTimer=null; }
   LIVE.navSpeaking=false;
@@ -4464,6 +4472,8 @@ function liveCleanup(){
 // ---------- 受信処理 ----------
 function liveOnMessage(txt){
   var m; try{ m=JSON.parse(txt); }catch(e){ return; }
+  LIVE.dg.rx++;
+  if(m.error){ LIVE.dg.note='ERR '+String((m.error&&m.error.message)||'').slice(0,40); liveDiag(); }
   if(m.setupComplete){ liveOnReady(); return; }
   if(m.toolCall && m.toolCall.functionCalls){ LIVE.lastActivity=Date.now(); liveHandleToolCalls(m.toolCall.functionCalls); return; }
   if(m.goAway){ try{_navLog('live-goaway',{});}catch(e){} return; } // サーバー側の切断予告（closeで後始末）
@@ -4482,12 +4492,14 @@ function liveOnMessage(txt){
     for(var i=0;i<sc.modelTurn.parts.length;i++){
       var p=sc.modelTurn.parts[i];
       if(p.inlineData && p.inlineData.data && /audio/.test(p.inlineData.mimeType||'audio/pcm')){
-        LIVE.lastActivity=Date.now();
+        LIVE.lastActivity=Date.now(); LIVE.dg.rxa++;
+        if(LIVE.greetTimer){ clearTimeout(LIVE.greetTimer); LIVE.greetTimer=null; }
         livePlayPcm(p.inlineData.data, p.inlineData.mimeType);
       }
     }
   }
   if(sc.turnComplete){ LIVE._outText=''; LIVE.userText=''; }
+  liveDiag();
 }
 
 function liveOnReady(){
@@ -4509,6 +4521,43 @@ function liveOnReady(){
     ? '（アプリより）運転中のユーザーが案内中にマイクボタンを押しました。「どうされました？」とだけ短く聞いてください。'
     : '（アプリより）ユーザーがマイクボタンを押しました。「どちらに行かれますか？」とだけ短く聞いてください。';
   liveSendText(greet);
+  // ★モデルによっては clientContent の文字に反応しないことがあるため、一定時間AIの音声が来なければ realtimeInput.text でもう一度促す
+  var seq=LIVE.sessionSeq;
+  LIVE.greetTimer=setTimeout(function(){
+    LIVE.greetTimer=null;
+    if(seq!==LIVE.sessionSeq||!LIVE.active||LIVE.dg.rxa>0) return;
+    LIVE.dg.note='greet-retry'; liveDiag();
+    try{ LIVE.ws.send(JSON.stringify({realtimeInput:{text:greet}})); }catch(e){}
+  }, 4000);
+  // ★iOS: マイク開始で AudioContext が止まる(suspended/interrupted)ことがある。画面タップで再開できるようにする
+  LIVE._tapHook=function(){ liveResumeAudio(); };
+  document.addEventListener('touchend', LIVE._tapHook, true);
+  document.addEventListener('click', LIVE._tapHook, true);
+  setTimeout(function(){ if(seq===LIVE.sessionSeq) liveResumeAudio(); }, 300);
+  liveDiag();
+}
+
+// AudioContext を動作状態に戻す（iOSでは 'interrupted' もある）
+function liveResumeAudio(){
+  var c=LIVE.ctx; if(!c) return;
+  if(c.state!=='running'){ try{ c.resume().then(function(){ liveDiag(); }).catch(function(){}); }catch(e){} }
+  liveDiag();
+}
+
+// 診断表示: 送信チャンク数・受信数・受信音声数・音声エンジン状態（不具合の切り分け用）
+function liveDiag(){
+  if(!LIVE.active) return;
+  var st=LIVE.ctx?LIVE.ctx.state:'none';
+  var line='送'+LIVE.dg.tx+' 受'+LIVE.dg.rx+' 声'+LIVE.dg.rxa+' 再'+LIVE.dg.play+' AC:'+st+(LIVE.dg.note?(' '+LIVE.dg.note):'');
+  var d=document.getElementById('live-diag');
+  if(!d){
+    var vo=document.getElementById('voice-overlay');
+    if(vo){ d=document.createElement('div'); d.id='live-diag'; d.style.cssText='font-size:11px;color:rgba(0,200,255,0.55);font-family:monospace;text-align:center;max-width:90%;word-break:break-all;'; vo.appendChild(d); }
+  }
+  if(d) d.textContent=line;
+  var t=document.getElementById('voice-txt');
+  if(t && LIVE.ready && !LIVE.isNav) t.textContent=(st!=='running')?'画面をタップして音声をオン':'LIVE TALK';
+  if(LIVE.isNav && st!=='running' && LIVE.ready && !LIVE._navTapShown){ LIVE._navTapShown=true; showAiBubbleOnly('画面をタップして音声をオンにしてください'); }
 }
 
 function liveSendText(text){
@@ -4572,7 +4621,7 @@ function liveCaptureScriptProcessor(){
 function liveSendPcm(buf){
   if(!LIVE.active||!LIVE.ready||!LIVE.ws||LIVE.ws.readyState!==1) return;
   if(LIVE.navSpeaking) return; // ナビ音声を拾ってAIが反応しないよう、案内発話中は送らない
-  try{ LIVE.ws.send(JSON.stringify({realtimeInput:{audio:{data:_liveB64(buf), mimeType:'audio/pcm;rate='+LIVE_IN_RATE}}})); }catch(e){}
+  try{ LIVE.ws.send(JSON.stringify({realtimeInput:{audio:{data:_liveB64(buf), mimeType:'audio/pcm;rate='+LIVE_IN_RATE}}})); LIVE.dg.tx++; if(LIVE.dg.tx%25===0) liveDiag(); }catch(e){}
 }
 function _liveB64(buf){
   var u=new Uint8Array(buf), s='', CH=0x8000;
@@ -4588,7 +4637,8 @@ function livePlayPcm(b64, mime){
   var bin=atob(b64), len=bin.length>>1; if(!len) return;
   var buf=ctx.createBuffer(1,len,rate), ch=buf.getChannelData(0);
   for(var i=0;i<len;i++){ var lo=bin.charCodeAt(i*2), hi=bin.charCodeAt(i*2+1); var v=(hi<<8)|lo; if(v>=0x8000)v-=0x10000; ch[i]=v/32768; }
-  if(ctx.state==='suspended') ctx.resume().catch(function(){});
+  if(ctx.state!=='running'){ try{ ctx.resume().catch(function(){}); }catch(e){} }
+  LIVE.dg.play++;
   var src=ctx.createBufferSource(); src.buffer=buf; src.connect(LIVE.outGain);
   var at=Math.max(ctx.currentTime+0.03, LIVE.playHead);
   src.start(at); LIVE.playHead=at+buf.duration;
