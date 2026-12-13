@@ -4231,7 +4231,13 @@ function chatExecuteDest(cand, isWaypoint){
 }
 
 // Places Text Search（JS APIのplacesライブラリ使用・CORS問題なし）。未ロード時はGeocodingにフォールバック
-function chatPlacesSearch(query, locBias, cb){
+function chatPlacesSearch(query, locBias, cb, _triedLoad){
+  // ★ホーム画面ではMaps JS(places)が未ロードのことがある。読み込んでからPlacesで探す（Geocodingは会社名・店名に弱い）
+  //   読み込みは1回だけ試す（失敗時はGeocodingへ。再帰ループ防止）
+  if(!_triedLoad && !(window.google && google.maps && google.maps.places) && typeof loadMapsApi==='function'){
+    loadMapsApi(function(){ chatPlacesSearch(query, locBias, cb, true); });
+    return;
+  }
   if(window.google && google.maps && google.maps.places){
     try{
       var svc=new google.maps.places.PlacesService(STATE.currentMap||document.createElement('div'));
@@ -4368,6 +4374,7 @@ function liveStart(isNav){
   LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
   liveUiOn();
   try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
+  try{ if(!(window.google&&google.maps&&google.maps.places) && typeof loadMapsApi==='function') loadMapsApi(function(){}); }catch(e){} // ★施設検索の先読み
   // AudioContext はユーザー操作(タップ)の中で作る（iOSの再生権・マイク権のため）
   try{
     var AC=window.AudioContext||window.webkitAudioContext;
@@ -4695,6 +4702,7 @@ function liveSystemPrompt(){
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
    +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
+   +'4b. search_places で見つからない会社名・施設名は、Google 検索で正式名称や所在地の住所を調べ、その正式名称か住所で search_places をもう一度呼ぶ。それでも無ければ、もう少し詳しく（地名など）教えてほしいと頼む。\n'
    +'5. 電話は「電話して」等と明示された時だけ call_contact。\n'
    +'6. 会話を終えたい様子なら短く挨拶して end_session を呼ぶ。\n'
    +'7. 「（アプリより）」で始まる発言はアプリからの指示で、ユーザーの発話ではない。\n\n'
@@ -4850,6 +4858,12 @@ function liveSearchPlaces(query, nearby, cb){
     })});
   };
   var go=function(la, ln){
+    // ★ホーム画面ではMaps JS(places)が未ロードのことがある。Geocodingは会社名・店名に弱いので、先に読み込んでからPlacesで探す
+    if(!(window.google && google.maps && google.maps.places) && typeof loadMapsApi==='function' && !go._loaded){
+      go._loaded=true;
+      loadMapsApi(function(){ go(la, ln); });
+      return;
+    }
     if(window.google && google.maps && google.maps.places){
       try{
         var svc=new google.maps.places.PlacesService(STATE.currentMap||document.createElement('div'));
