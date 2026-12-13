@@ -529,6 +529,18 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       </div>
     </div>
     <div class="api-row">
+      <div class="api-lbl">リアルタイム会話（Gemini Live API）</div>
+      <div class="api-lbl-hint">マイクボタンで接続／もう一度押すと切断。上のGemini APIキーを使用。無音が続くと自動切断（課金節約）。OFFで従来の会話</div>
+      <div class="api-inp-wrap">
+        <input class="api-inp" id="inp-live-model" type="text" placeholder="モデル名（空欄で既定）" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="tog" id="tog-live" onclick="toggleLive()"></div>
+      </div>
+      <div class="api-inp-wrap" style="margin-top:6px;">
+        <input class="api-inp" id="inp-live-voice" type="text" placeholder="AIの声（空欄で Aoede）" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input class="api-inp" id="inp-live-idle" type="number" min="10" max="300" step="5" placeholder="無音切断 秒(30)" style="flex:0 0 120px;">
+      </div>
+    </div>
+    <div class="api-row">
       <div class="api-lbl">Google TTS API</div>
       <div class="api-lbl-hint">Cloud Text-to-Speech（Maps APIと同じキーでも可。未設定時はブラウザTTSを使用）</div>
       <div class="api-inp-wrap">
@@ -4271,7 +4283,7 @@ function _chatGeocodeFallback(query, cb){
 }
 
 // 案内中の目的地変更（rerouteToNewDestのジオコーディング後半部と同等・座標を直接受け取る版）
-function rerouteToNewDestGeo(newDest,newGeoData){
+function rerouteToNewDestGeo(newDest,newGeoData,sayMsg){
   document.getElementById('reroute-overlay').classList.add('on');document.getElementById('reroute-txt').textContent='RECALCULATING ROUTE...';
   STATE.navActive=false;STATE.navStarted=false;STATE.freeRoamMode=false;STATE.userPanActive=false;
   if(STATE.userPanTimer){clearTimeout(STATE.userPanTimer);STATE.userPanTimer=null;}
@@ -4283,7 +4295,549 @@ function rerouteToNewDestGeo(newDest,newGeoData){
   var container=document.getElementById('maps-div');
   var map=new google.maps.Map(container,{center:{lat:newGeoData.lat,lng:newGeoData.lng},zoom:currentZoom(null,16),mapTypeId:'roadmap',renderingType:google.maps.RenderingType.VECTOR,tiltInteractionEnabled:true,headingInteractionEnabled:true,tilt:0,disableDefaultUI:true,gestureHandling:'greedy'});
   STATE.currentMap=map;attachInteractionListeners(map);
-  setTimeout(function(){document.getElementById('reroute-overlay').classList.remove('on');calcRouteAndDisplay(map,STATE.originGeoData||{lat:newGeoData.lat+0.02,lng:newGeoData.lng-0.015},newGeoData,newDest);speakTTS('目的地を'+newDest+'に設定しました。ルートを再計算しています。');},1200);
+  setTimeout(function(){document.getElementById('reroute-overlay').classList.remove('on');calcRouteAndDisplay(map,STATE.originGeoData||{lat:newGeoData.lat+0.02,lng:newGeoData.lng-0.015},newGeoData,newDest);speakTTS(sayMsg||('目的地を'+newDest+'に設定しました。ルートを再計算しています。'));},1200);
+}
+
+// ============================================================
+// ★Gemini Live API: リアルタイム音声対話（マイクボタンで接続／切断）
+//   - WebSocketで双方向ストリーミング。割り込み発話(Barge-in)はサーバーのVAD任せ
+//     (interrupted を受けたら再生中の音声を即停止)。
+//   - Google検索(Grounding)＋アプリ操作用 Function Calling。
+//   - 課金節約: 押した時だけ接続。ユーザー発話/AI発話が LIVE idleSec 秒無ければ自動切断。
+//   - 目的地/経由地が確定したらマイクを自動切断し、案内開始まで自動で進める（運転中に操作不要）。
+//   - APIキーは設定(geminiKey)から読み込む。接続に失敗した時は従来のCHAT会話にフォールバック。
+// ============================================================
+var LIVE_DEFAULT_MODEL   = 'gemini-2.5-flash-native-audio-preview-09-2025';
+var LIVE_DEFAULT_VOICE   = 'Aoede';
+var LIVE_DEFAULT_IDLE_SEC= 30;
+var LIVE_WS_BASE         = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+var LIVE_IN_RATE         = 16000;   // 送信: 16kHz 16bit PCM mono
+var LIVE_OUT_RATE        = 24000;   // 受信: 24kHz 16bit PCM mono
+var LIVE_CONNECT_TIMEOUT_MS = 10000;
+var LIVE_MAX_SESSION_MS  = 10*60*1000; // 念のための上限（切り忘れ防止）
+var LIVE_END_DRAIN_MAX_MS= 5000;    // end_session後、AIの挨拶を言い終えるまで待つ上限
+
+var LIVE={active:false, ready:false, isNav:false, ws:null, ctx:null, stream:null, srcNode:null, procNode:null, sinkNode:null,
+  outGain:null, playHead:0, playing:[], lastActivity:0, startedAt:0, idleTimer:null, connTimer:null,
+  cands:[], userText:'', navSpeaking:false, navSpeakTimer:null, ending:false, fellBack:false, sessionSeq:0};
+
+function liveSettings(){
+  var s=loadSt();
+  var idle=parseInt(s.liveIdleSec,10); if(!(idle>=10&&idle<=300)) idle=LIVE_DEFAULT_IDLE_SEC;
+  return {on:s.liveOn!==false, model:(s.liveModel||'').trim()||LIVE_DEFAULT_MODEL, voice:(s.liveVoice||'').trim()||LIVE_DEFAULT_VOICE, idleSec:idle};
+}
+function liveKey(){ return STATE.geminiApiKey || loadSt().geminiKey || ''; }
+function liveEnabled(){
+  if(!liveKey()) return false;
+  if(!liveSettings().on) return false;
+  if(!window.WebSocket || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  if(!(window.AudioContext||window.webkitAudioContext)) return false;
+  return true;
+}
+
+// マイクボタンから呼ぶ。true を返したら Live が処理した（従来フローに進まない）
+function liveMicButton(isNav){
+  if(!liveEnabled()) return false;
+  if(LIVE.active){ liveStop('user'); return true; }
+  if(typeof CHAT!=='undefined' && CHAT.active){ try{chatStop(false);}catch(e){} }
+  liveStart(isNav);
+  return true;
+}
+
+function liveUiOn(){
+  var b=document.getElementById(LIVE.isNav?'nav-mic-btn':'mic-btn'); if(b)b.classList.add('listening');
+  if(!LIVE.isNav){
+    var v=document.getElementById('voice-overlay'); if(v)v.classList.add('on');
+    var t=document.getElementById('voice-txt'); if(t)t.textContent=LIVE.ready?'LIVE TALK':'CONNECTING...';
+  }
+}
+function liveUiOff(){
+  var b1=document.getElementById('nav-mic-btn'); if(b1)b1.classList.remove('listening');
+  var b2=document.getElementById('mic-btn'); if(b2)b2.classList.remove('listening');
+  var v=document.getElementById('voice-overlay'); if(v)v.classList.remove('on');
+  var t=document.getElementById('voice-txt'); if(t)t.textContent='LISTENING...';
+}
+
+function liveStart(isNav){
+  var key=liveKey(); if(!key) return;
+  var cfg=liveSettings();
+  var seq=++LIVE.sessionSeq;
+  LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
+  LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
+  liveUiOn();
+  try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
+  // AudioContext はユーザー操作(タップ)の中で作る（iOSの再生権・マイク権のため）
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    LIVE.ctx=new AC();
+    if(LIVE.ctx.state==='suspended') LIVE.ctx.resume().catch(function(){});
+    LIVE.outGain=LIVE.ctx.createGain();
+    var vol=loadSt().volume; LIVE.outGain.gain.value=(vol!==undefined?vol:100)/100;
+    LIVE.outGain.connect(LIVE.ctx.destination);
+  }catch(e){ liveFail('audio'); return; }
+  navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1}})
+  .then(function(stream){
+    if(seq!==LIVE.sessionSeq||!LIVE.active){ stream.getTracks().forEach(function(t){t.stop();}); return; }
+    LIVE.stream=stream;
+    liveConnect(key, cfg, seq);
+  })
+  .catch(function(){ if(seq===LIVE.sessionSeq) liveFail('mic'); });
+  LIVE.connTimer=setTimeout(function(){ if(seq===LIVE.sessionSeq && LIVE.active && !LIVE.ready) liveFail('timeout'); }, LIVE_CONNECT_TIMEOUT_MS);
+}
+
+function liveConnect(key, cfg, seq){
+  var ws;
+  try{ ws=new WebSocket(LIVE_WS_BASE+'?key='+encodeURIComponent(key)); }catch(e){ liveFail('ws'); return; }
+  LIVE.ws=ws;
+  ws.onopen=function(){
+    if(seq!==LIVE.sessionSeq) return;
+    var model=cfg.model.indexOf('models/')===0?cfg.model:('models/'+cfg.model);
+    var setup={setup:{
+      model:model,
+      generationConfig:{responseModalities:['AUDIO'], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:cfg.voice}}}},
+      systemInstruction:{parts:[{text:liveSystemPrompt()}]},
+      tools:[{googleSearch:{}},{functionDeclarations:LIVE_TOOLS}],
+      inputAudioTranscription:{}, outputAudioTranscription:{}
+    }};
+    try{ ws.send(JSON.stringify(setup)); }catch(e){ liveFail('ws'); }
+  };
+  ws.onmessage=function(ev){
+    if(seq!==LIVE.sessionSeq) return;
+    if(typeof ev.data==='string'){ liveOnMessage(ev.data); return; }
+    // ブラウザによってはBlobで届く
+    try{
+      if(ev.data && ev.data.text){ ev.data.text().then(function(t){ if(seq===LIVE.sessionSeq) liveOnMessage(t); }); }
+      else if(ev.data instanceof ArrayBuffer){ liveOnMessage(new TextDecoder().decode(ev.data)); }
+    }catch(e){}
+  };
+  ws.onerror=function(){ /* onclose で処理 */ };
+  ws.onclose=function(ev){
+    if(seq!==LIVE.sessionSeq) return;
+    try{_navLog('live-close',{c:ev.code,r:String(ev.reason||'').slice(0,60),rd:LIVE.ready?1:0});}catch(e){}
+    if(!LIVE.active) return;
+    if(!LIVE.ready){ liveFail('close', ev.reason); return; }
+    liveStop('closed');
+  };
+}
+
+// 接続前に失敗した → 従来のCHAT会話にフォールバック（ユーザーには一言伝える）
+function liveFail(why, reason){
+  var isNav=LIVE.isNav;
+  try{_navLog('live-fail',{w:why,r:String(reason||'').slice(0,60)});}catch(e){}
+  if(reason) console.warn('Live API:', why, reason);
+  liveCleanup();
+  LIVE.active=false; liveUiOff();
+  if(why==='mic'){ showAiBubble('マイクを使用できません。ブラウザの設定を確認してください。'); speakTTSOnly('マイクを使用できません。'); return; }
+  showAiBubble('リアルタイム会話に接続できませんでした。通常の会話に切り替えます。'+(reason?('（'+String(reason).slice(0,80)+'）'):''));
+  if(typeof chatGreetAndStart==='function' && (STATE.geminiApiKey||loadSt().geminiKey)){
+    chatGreetAndStart(isNav, isNav?'どうされました？':'どちらに行かれます？');
+  }
+}
+
+// セッション終了（音声・WebSocket・マイクをすべて解放）
+function liveStop(why){
+  if(!LIVE.active && !LIVE.ws && !LIVE.stream) return;
+  try{_navLog('live-stop',{w:why||'',sec:Math.round((Date.now()-LIVE.startedAt)/1000)});}catch(e){}
+  LIVE.sessionSeq++; // 以後の受信・コールバックを無効化
+  liveCleanup();
+  LIVE.active=false; LIVE.ready=false; LIVE.ending=false;
+  liveUiOff();
+  if(why==='idle'){ try{chatBeep();}catch(e){} showAiBubble('無音が続いたため会話を終了しました'); }
+  else if(why==='closed'){ showAiBubble('会話を終了しました'); }
+  else if(why==='max'){ showAiBubble('会話の上限時間に達したため終了しました'); }
+}
+
+function liveCleanup(){
+  if(LIVE.idleTimer){ clearInterval(LIVE.idleTimer); LIVE.idleTimer=null; }
+  if(LIVE.connTimer){ clearTimeout(LIVE.connTimer); LIVE.connTimer=null; }
+  if(LIVE.navSpeakTimer){ clearTimeout(LIVE.navSpeakTimer); LIVE.navSpeakTimer=null; }
+  LIVE.navSpeaking=false;
+  liveFlushPlayback();
+  if(LIVE.ws){ var w=LIVE.ws; LIVE.ws=null; w.onopen=w.onmessage=w.onclose=w.onerror=null; try{w.close(1000);}catch(e){} }
+  if(LIVE.procNode){ try{ if(LIVE.procNode.port) LIVE.procNode.port.onmessage=null; LIVE.procNode.onaudioprocess=null; LIVE.procNode.disconnect(); }catch(e){} LIVE.procNode=null; }
+  if(LIVE.sinkNode){ try{LIVE.sinkNode.disconnect();}catch(e){} LIVE.sinkNode=null; }
+  if(LIVE.srcNode){ try{LIVE.srcNode.disconnect();}catch(e){} LIVE.srcNode=null; }
+  if(LIVE.stream){ try{LIVE.stream.getTracks().forEach(function(t){t.stop();});}catch(e){} LIVE.stream=null; }
+  if(LIVE.ctx){ var c=LIVE.ctx; LIVE.ctx=null; LIVE.outGain=null; try{c.close();}catch(e){} }
+}
+
+// ---------- 受信処理 ----------
+function liveOnMessage(txt){
+  var m; try{ m=JSON.parse(txt); }catch(e){ return; }
+  if(m.setupComplete){ liveOnReady(); return; }
+  if(m.toolCall && m.toolCall.functionCalls){ LIVE.lastActivity=Date.now(); liveHandleToolCalls(m.toolCall.functionCalls); return; }
+  if(m.goAway){ try{_navLog('live-goaway',{});}catch(e){} return; } // サーバー側の切断予告（closeで後始末）
+  var sc=m.serverContent; if(!sc) return;
+  if(sc.interrupted){ liveFlushPlayback(); }
+  if(sc.inputTranscription && sc.inputTranscription.text){
+    LIVE.lastActivity=Date.now();
+    LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
+  }
+  if(sc.outputTranscription && sc.outputTranscription.text){
+    LIVE.lastActivity=Date.now();
+    LIVE._outText=((LIVE._outText||'')+sc.outputTranscription.text).slice(-160);
+    showAiBubbleOnly(LIVE._outText);
+  }
+  if(sc.modelTurn && sc.modelTurn.parts){
+    for(var i=0;i<sc.modelTurn.parts.length;i++){
+      var p=sc.modelTurn.parts[i];
+      if(p.inlineData && p.inlineData.data && /audio/.test(p.inlineData.mimeType||'audio/pcm')){
+        LIVE.lastActivity=Date.now();
+        livePlayPcm(p.inlineData.data, p.inlineData.mimeType);
+      }
+    }
+  }
+  if(sc.turnComplete){ LIVE._outText=''; LIVE.userText=''; }
+}
+
+function liveOnReady(){
+  LIVE.ready=true;
+  if(LIVE.connTimer){ clearTimeout(LIVE.connTimer); LIVE.connTimer=null; }
+  liveUiOn();
+  liveStartCapture();
+  LIVE.lastActivity=Date.now();
+  var idleMs=liveSettings().idleSec*1000;
+  LIVE.idleTimer=setInterval(function(){
+    if(!LIVE.active) return;
+    var now=Date.now();
+    if(livePlaybackBusy()) LIVE.lastActivity=now; // AIが話している間は無音扱いにしない
+    if(now-LIVE.startedAt>LIVE_MAX_SESSION_MS){ liveStop('max'); return; }
+    if(now-LIVE.lastActivity>idleMs){ liveStop('idle'); }
+  }, 1000);
+  // 最初の一言（アプリから促す）
+  var greet=LIVE.isNav
+    ? '（アプリより）運転中のユーザーが案内中にマイクボタンを押しました。「どうされました？」とだけ短く聞いてください。'
+    : '（アプリより）ユーザーがマイクボタンを押しました。「どちらに行かれますか？」とだけ短く聞いてください。';
+  liveSendText(greet);
+}
+
+function liveSendText(text){
+  if(!LIVE.ws||LIVE.ws.readyState!==1) return;
+  try{ LIVE.ws.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:text}]}], turnComplete:true}})); }catch(e){}
+}
+
+// ---------- マイク入力（16kHz PCMに変換して送信） ----------
+var LIVE_WORKLET_SRC=
+ "class LivePcm extends AudioWorkletProcessor{"+
+ "constructor(){super();this.r=sampleRate/16000;this.t=0;this.s=0;this.n=0;this.o=new Int16Array(1600);this.k=0;}"+
+ "process(ins){var c=ins[0]&&ins[0][0];if(!c)return true;"+
+ "for(var i=0;i<c.length;i++){this.s+=c[i];this.n++;this.t+=1;"+
+ "if(this.t>=this.r){this.t-=this.r;var v=this.s/this.n;this.s=0;this.n=0;v=v<-1?-1:(v>1?1:v);"+
+ "this.o[this.k++]=v<0?v*32768:v*32767;"+
+ "if(this.k>=this.o.length){this.port.postMessage(this.o.buffer,[this.o.buffer]);this.o=new Int16Array(1600);this.k=0;}}}"+
+ "return true;}}"+
+ "registerProcessor('live-pcm',LivePcm);";
+
+function liveStartCapture(){
+  var ctx=LIVE.ctx, stream=LIVE.stream; if(!ctx||!stream) return;
+  var seq=LIVE.sessionSeq;
+  try{ LIVE.srcNode=ctx.createMediaStreamSource(stream); }catch(e){ liveStop('mic'); return; }
+  var useWorklet=!!(ctx.audioWorklet && window.AudioWorkletNode && window.Blob && window.URL);
+  if(useWorklet){
+    var url=URL.createObjectURL(new Blob([LIVE_WORKLET_SRC],{type:'application/javascript'}));
+    ctx.audioWorklet.addModule(url).then(function(){
+      URL.revokeObjectURL(url);
+      if(seq!==LIVE.sessionSeq||!LIVE.ctx) return;
+      var node=new AudioWorkletNode(LIVE.ctx,'live-pcm');
+      node.port.onmessage=function(e){ liveSendPcm(e.data); };
+      LIVE.srcNode.connect(node);
+      // 出力は捨てる（グラフを動かすため無音で destination へ）
+      LIVE.sinkNode=LIVE.ctx.createGain(); LIVE.sinkNode.gain.value=0;
+      node.connect(LIVE.sinkNode); LIVE.sinkNode.connect(LIVE.ctx.destination);
+      LIVE.procNode=node;
+    }).catch(function(){ URL.revokeObjectURL(url); if(seq===LIVE.sessionSeq) liveCaptureScriptProcessor(); });
+  } else {
+    liveCaptureScriptProcessor();
+  }
+}
+// AudioWorklet非対応ブラウザ用（旧iOS等）
+function liveCaptureScriptProcessor(){
+  var ctx=LIVE.ctx; if(!ctx||!LIVE.srcNode) return;
+  var node=ctx.createScriptProcessor(4096,1,1);
+  var r=ctx.sampleRate/LIVE_IN_RATE, t=0, s=0, n=0, out=[];
+  node.onaudioprocess=function(e){
+    var c=e.inputBuffer.getChannelData(0);
+    for(var i=0;i<c.length;i++){
+      s+=c[i]; n++; t+=1;
+      if(t>=r){ t-=r; var v=s/n; s=0; n=0; v=v<-1?-1:(v>1?1:v); out.push(v<0?v*32768:v*32767); }
+    }
+    if(out.length>=1600){ var a=new Int16Array(out); out=[]; liveSendPcm(a.buffer); }
+  };
+  LIVE.srcNode.connect(node);
+  LIVE.sinkNode=ctx.createGain(); LIVE.sinkNode.gain.value=0;
+  node.connect(LIVE.sinkNode); LIVE.sinkNode.connect(ctx.destination);
+  LIVE.procNode=node;
+}
+
+function liveSendPcm(buf){
+  if(!LIVE.active||!LIVE.ready||!LIVE.ws||LIVE.ws.readyState!==1) return;
+  if(LIVE.navSpeaking) return; // ナビ音声を拾ってAIが反応しないよう、案内発話中は送らない
+  try{ LIVE.ws.send(JSON.stringify({realtimeInput:{audio:{data:_liveB64(buf), mimeType:'audio/pcm;rate='+LIVE_IN_RATE}}})); }catch(e){}
+}
+function _liveB64(buf){
+  var u=new Uint8Array(buf), s='', CH=0x8000;
+  for(var i=0;i<u.length;i+=CH){ s+=String.fromCharCode.apply(null, u.subarray(i,i+CH)); }
+  return btoa(s);
+}
+
+// ---------- 再生（24kHz PCMを途切れなく順番に） ----------
+function livePlayPcm(b64, mime){
+  var ctx=LIVE.ctx; if(!ctx||!LIVE.outGain) return;
+  if(LIVE.navSpeaking) return; // ナビ音声優先
+  var rate=LIVE_OUT_RATE; var mm=/rate=(\d+)/.exec(mime||''); if(mm) rate=parseInt(mm[1],10)||LIVE_OUT_RATE;
+  var bin=atob(b64), len=bin.length>>1; if(!len) return;
+  var buf=ctx.createBuffer(1,len,rate), ch=buf.getChannelData(0);
+  for(var i=0;i<len;i++){ var lo=bin.charCodeAt(i*2), hi=bin.charCodeAt(i*2+1); var v=(hi<<8)|lo; if(v>=0x8000)v-=0x10000; ch[i]=v/32768; }
+  if(ctx.state==='suspended') ctx.resume().catch(function(){});
+  var src=ctx.createBufferSource(); src.buffer=buf; src.connect(LIVE.outGain);
+  var at=Math.max(ctx.currentTime+0.03, LIVE.playHead);
+  src.start(at); LIVE.playHead=at+buf.duration;
+  LIVE.playing.push(src);
+  src.onended=function(){ var k=LIVE.playing.indexOf(src); if(k>=0) LIVE.playing.splice(k,1); };
+}
+function liveFlushPlayback(){
+  for(var i=0;i<LIVE.playing.length;i++){ try{ LIVE.playing[i].onended=null; LIVE.playing[i].stop(); }catch(e){} }
+  LIVE.playing=[]; LIVE.playHead=0;
+}
+function livePlaybackBusy(){ return LIVE.playing.length>0 || (LIVE.ctx && LIVE.playHead>LIVE.ctx.currentTime); }
+
+// ナビ案内音声(speakTTSOnly)から呼ばれる: 案内を優先しAI音声を止め、送信も止める
+function liveNavSpeakBegin(text){
+  if(!LIVE.active) return null;
+  LIVE.navSpeaking=true; liveFlushPlayback();
+  if(LIVE.navSpeakTimer) clearTimeout(LIVE.navSpeakTimer);
+  var tok={}; LIVE._navTok=tok;
+  var end=function(){ if(LIVE._navTok!==tok) return; LIVE._navTok=null; LIVE.navSpeaking=false; if(LIVE.navSpeakTimer){clearTimeout(LIVE.navSpeakTimer);LIVE.navSpeakTimer=null;} LIVE.lastActivity=Date.now(); };
+  // onDoneが来ない環境の保険
+  LIVE.navSpeakTimer=setTimeout(end, Math.min(12000, 1500+String(text||'').length*220));
+  return end;
+}
+
+// ---------- ツール（Function Calling） ----------
+var LIVE_TOOLS=[
+  {name:'search_places',
+   description:'行き先・立ち寄り先の候補を地図で検索する。ユーザーが場所名・施設名・ジャンル（コンビニ、ガソリンスタンド、トイレ、ラーメン屋等）を言ったら必ず最初にこれを呼ぶ。結果の候補をユーザーに短く伝え、どれにするか同意を得ること。',
+   parameters:{type:'object', properties:{
+     query:{type:'string', description:'検索語。例:「セブンイレブン」「東京駅」「近くのガソリンスタンド」なら「ガソリンスタンド」'},
+     nearby:{type:'boolean', description:'現在地の近く（立ち寄り・ジャンル検索）なら true。特定の地名・施設名で遠方も含めて探すなら false'}
+   }, required:['query']}},
+  {name:'set_destination',
+   description:'ユーザーが候補に同意した時（「それでいい」「そこにして」「はい」等）に、最終目的地として設定し案内を自動開始する。search_places の結果にある candidate_id だけを指定できる。呼ぶとマイクは自動で切れる。',
+   parameters:{type:'object', properties:{candidate_id:{type:'integer', description:'search_places が返した候補のid'}}, required:['candidate_id']}},
+  {name:'add_waypoint',
+   description:'ルート案内中に、ユーザーが同意した候補を経由地（寄り道先）として追加し、経由地への案内を自動開始する。経由地に着いたら最終目的地へ戻れる。search_places の結果にある candidate_id だけを指定できる。呼ぶとマイクは自動で切れる。',
+   parameters:{type:'object', properties:{candidate_id:{type:'integer', description:'search_places が返した候補のid'}}, required:['candidate_id']}},
+  {name:'get_nav_status', description:'現在の案内状態（目的地、残り距離、到着予定、現在地座標、進行方向）を取得する', parameters:{type:'object', properties:{}}},
+  {name:'navigate_home', description:'ユーザーが自宅に帰りたいと言った時に呼ぶ。自宅への案内を開始しマイクは切れる', parameters:{type:'object', properties:{}}},
+  {name:'pause_navigation', description:'案内を一時停止する', parameters:{type:'object', properties:{}}},
+  {name:'resume_navigation', description:'一時停止中の案内を再開する', parameters:{type:'object', properties:{}}},
+  {name:'call_contact', description:'「電話して」「かけて」と明示された時だけ、電話帳の相手に発信する。場所の案内と混同しないこと',
+   parameters:{type:'object', properties:{name:{type:'string', description:'電話帳に実在する登録名'}}, required:['name']}},
+  {name:'end_session', description:'ユーザーが会話を終えたい時（「ありがとう」「もういい」「終わり」等）に呼ぶ。短く挨拶してから呼ぶこと', parameters:{type:'object', properties:{}}}
+];
+
+function liveSystemPrompt(){
+  var nav=!!(STATE.navActive||STATE.navStarted||STATE.navPaused);
+  return 'あなたはカーナビアプリに搭載された、運転中のドライバー向け音声アシスタントです。必ず日本語で話してください。\n'
+   +'話し方: 運転の邪魔にならないよう、1回の発話は1〜2文で簡潔に、聞き取りやすく。箇条書きや長い説明はしない。数字は「1.2キロ先」のように丸めて伝える。\n'
+   +'規則:\n'
+   +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索し、候補を1〜2件だけ（名前と距離・方向）伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
+   +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
+   +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
+   +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
+   +'5. 電話は「電話して」等と明示された時だけ call_contact。\n'
+   +'6. 会話を終えたい様子なら短く挨拶して end_session を呼ぶ。\n'
+   +'7. 「（アプリより）」で始まる発言はアプリからの指示で、ユーザーの発話ではない。\n\n'
+   +'現在の状況:\n'+liveContextText();
+}
+
+function liveContextText(){
+  var s=loadSt(), pb=[];
+  try{ pb=getPhonebook()||[]; }catch(e){}
+  var nav=STATE.navActive&&!STATE.navPaused?'案内中':(STATE.navPaused?'一時停止中':(STATE.navStarted?'案内中':'未開始'));
+  var t='現在時刻: '+new Date().toLocaleString('ja-JP');
+  t+='\n現在地: '+(STATE.lastLat?(STATE.lastLat.toFixed(5)+', '+STATE.lastLng.toFixed(5)):'不明');
+  t+='\n案内状態: '+nav;
+  t+='\n目的地: '+(STATE._resumeMainPending?STATE._resumeMainPending.name:(STATE._waypointMainDestName||STATE.currentDest||'なし'));
+  if(STATE._waypointMainDest) t+='\n寄り道中の経由地: '+(STATE.currentDest||'');
+  t+='\n自宅登録: '+(s.homeAddr?'あり':'なし');
+  t+='\n電話帳: '+(pb.length?pb.map(function(p){return p.name;}).join('、'):'なし');
+  return t;
+}
+
+function liveHandleToolCalls(calls){
+  var responses=[], pendingAsync=0, finalAction=null;
+  var done=function(){
+    if(!LIVE.active) return;
+    if(responses.length && LIVE.ws && LIVE.ws.readyState===1){
+      try{ LIVE.ws.send(JSON.stringify({toolResponse:{functionResponses:responses}})); }catch(e){}
+    }
+    if(finalAction){ var fa=finalAction; finalAction=null; fa(); }
+  };
+  calls.forEach(function(fc){
+    var args=fc.args||{};
+    var reply=function(obj){ responses.push({id:fc.id, name:fc.name, response:obj}); };
+    try{_navLog('live-fc',{n:fc.name});}catch(e){}
+    switch(fc.name){
+      case 'search_places':
+        pendingAsync++;
+        liveSearchPlaces(String(args.query||''), (args.nearby===undefined?!!(STATE.navStarted||STATE.navActive||STATE.navPaused):!!args.nearby), function(res){
+          reply(res); if(--pendingAsync===0) done();
+        });
+        return;
+      case 'set_destination':
+      case 'add_waypoint':
+        var c=liveFindCand(args.candidate_id);
+        if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
+        if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
+        reply({ok:true, message:'設定しました。マイクを切断します'});
+        finalAction=function(){ liveExecutePlace(c, fc.name==='add_waypoint'); };
+        return;
+      case 'get_nav_status':
+        reply(liveNavStatus()); return;
+      case 'navigate_home':
+        reply({ok:true});
+        finalAction=function(){ liveStop('action'); try{goHomeByVoice();}catch(e){} };
+        return;
+      case 'pause_navigation':
+        if(STATE.navStarted&&!STATE.navPaused){ pauseNav(); reply({ok:true}); } else reply({ok:false, error:'案内中ではありません'});
+        return;
+      case 'resume_navigation':
+        if(STATE.navPaused){ reply({ok:true, message:'再開しました'}); finalAction=function(){ liveStop('action'); resumeNavFromPause(); }; }
+        else reply({ok:false, error:'一時停止中ではありません'});
+        return;
+      case 'call_contact':
+        var ut=LIVE.userText||'';
+        if(ut && !/電話|でんわ|かけて|発信|コール|呼び出/.test(ut)){ reply({ok:false, error:'電話の意思が確認できません。場所の話なら search_places を使ってください'}); return; }
+        var contact=null; try{ contact=_resolveCallContact(args.name||''); }catch(e){}
+        if(!contact){ reply({ok:false, error:'電話帳に見つかりません'}); return; }
+        reply({ok:true});
+        finalAction=function(){
+          liveStop('action');
+          var tel=contact.tel, fired=false, dial=function(){ if(fired)return; fired=true; window.location.href='tel:'+tel; };
+          speakTTSOnly(contact.name+'さんに発信します。', dial); setTimeout(dial, 2200);
+        };
+        return;
+      case 'end_session':
+        reply({ok:true});
+        finalAction=function(){ liveEndAfterSpeech(); };
+        return;
+      default:
+        reply({ok:false, error:'未対応の操作です'});
+    }
+  });
+  if(pendingAsync===0) done();
+}
+
+function liveFindCand(id){
+  var n=parseInt(id,10);
+  for(var i=0;i<LIVE.cands.length;i++){ if(LIVE.cands[i].id===n) return LIVE.cands[i]; }
+  return null;
+}
+
+// end_session: AIの挨拶を言い終えてから切断（上限あり）
+function liveEndAfterSpeech(){
+  if(LIVE.ending) return; LIVE.ending=true;
+  var seq=LIVE.sessionSeq, t0=Date.now();
+  var tick=function(){
+    if(seq!==LIVE.sessionSeq||!LIVE.active) return;
+    if(!livePlaybackBusy() && Date.now()-t0>800) { liveStop('user'); return; }
+    if(Date.now()-t0>LIVE_END_DRAIN_MAX_MS){ liveStop('user'); return; }
+    setTimeout(tick, 200);
+  };
+  setTimeout(tick, 400);
+}
+
+function liveNavStatus(){
+  var o={state:STATE.navActive&&!STATE.navPaused?'案内中':(STATE.navPaused?'一時停止中':(STATE.navStarted?'案内中':'未開始'))};
+  o.destination=STATE._resumeMainPending?STATE._resumeMainPending.name:(STATE._waypointMainDestName||STATE.currentDest||null);
+  if(STATE._waypointMainDest) o.waypoint=STATE.currentDest||null;
+  try{ var d=document.getElementById('nav-dist'); if(d&&d.textContent) o.remaining_km=d.textContent; var e=document.getElementById('nav-eta'); if(e&&e.textContent) o.eta=e.textContent; }catch(x){}
+  if(STATE.lastLat){ o.lat=+STATE.lastLat.toFixed(5); o.lng=+STATE.lastLng.toFixed(5); }
+  if(typeof STATE.currentHeading==='number') o.heading_deg=Math.round(STATE.currentHeading);
+  return o;
+}
+
+function _liveDistM(a1,o1,a2,o2){
+  var R=6371000, r=Math.PI/180, dA=(a2-a1)*r, dO=(o2-o1)*r;
+  var x=Math.sin(dA/2)*Math.sin(dA/2)+Math.cos(a1*r)*Math.cos(a2*r)*Math.sin(dO/2)*Math.sin(dO/2);
+  return 2*R*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));
+}
+function _liveBearing(a1,o1,a2,o2){
+  var r=Math.PI/180, y=Math.sin((o2-o1)*r)*Math.cos(a2*r), x=Math.cos(a1*r)*Math.sin(a2*r)-Math.sin(a1*r)*Math.cos(a2*r)*Math.cos((o2-o1)*r);
+  return (Math.atan2(y,x)/r+360)%360;
+}
+
+// 場所検索: Places(JS API) → 失敗時 Geocoding。現在地からの距離・進行方向前後を付けて返す
+function liveSearchPlaces(query, nearby, cb){
+  if(!query){ cb({ok:false, error:'検索語が空です'}); return; }
+  var finish=function(list, la, ln){
+    if(!list||!list.length){ LIVE.cands=[]; cb({ok:true, count:0, candidates:[], note:'見つかりませんでした'}); return; }
+    var head=(typeof STATE.currentHeading==='number' && (STATE.navActive||STATE.navStarted))?STATE.currentHeading:null;
+    list.forEach(function(c){
+      if(la&&ln&&c.lat&&c.lng){
+        c.distM=_liveDistM(la,ln,c.lat,c.lng);
+        if(head!==null){ var diff=Math.abs(((_liveBearing(la,ln,c.lat,c.lng)-head)+540)%360-180); c.ahead=diff<=75; c.dirText=diff<=75?'進行方向前方':(diff>=120?'後方':'横方向'); }
+      }
+    });
+    if(nearby){
+      // 案内中は前方を優先し、その中で近い順
+      list.sort(function(a,b){
+        var pa=(a.ahead===false?1:0), pb=(b.ahead===false?1:0);
+        if(pa!==pb) return pa-pb;
+        return (a.distM||1e9)-(b.distM||1e9);
+      });
+    }
+    list=list.slice(0,5);
+    LIVE.cands=list.map(function(c,i){ c.id=i+1; return c; });
+    cb({ok:true, count:LIVE.cands.length, candidates:LIVE.cands.map(function(c){
+      var o={candidate_id:c.id, name:c.name, area:c.city||''};
+      if(typeof c.distM==='number') o.distance_km=Math.round(c.distM/100)/10;
+      if(c.dirText) o.direction=c.dirText;
+      if(c.addr) o.address=String(c.addr).replace(/^日本、?\s*/,'').slice(0,60);
+      if(typeof c.open==='boolean') o.open_now=c.open;
+      return o;
+    })});
+  };
+  var go=function(la, ln){
+    if(window.google && google.maps && google.maps.places){
+      try{
+        var svc=new google.maps.places.PlacesService(STATE.currentMap||document.createElement('div'));
+        var req={query:query, region:'jp'};
+        if(la&&ln){ req.location=new google.maps.LatLng(la,ln); req.radius=nearby?5000:30000; }
+        svc.textSearch(req, function(results, status){
+          if(status===google.maps.places.PlacesServiceStatus.OK && results && results.length){
+            finish(results.slice(0,10).map(function(p){
+              var c=_chatNormPlace(p);
+              try{ if(p.opening_hours && typeof p.opening_hours.open_now==='boolean') c.open=p.opening_hours.open_now; }catch(e){}
+              return c;
+            }), la, ln);
+          } else {
+            _chatGeocodeFallback(query, function(r){ finish(r, la, ln); });
+          }
+        });
+        return;
+      }catch(e){}
+    }
+    _chatGeocodeFallback(query, function(r){ finish(r, la, ln); });
+  };
+  if(STATE.lastLat&&STATE.lastLng) go(STATE.lastLat, STATE.lastLng);
+  else getCurrentLatLng(function(la,ln){ go(la,ln); });
+}
+
+// 確定した候補を実行: マイクを切断 → 目的地欄に反映 → 案内を自動開始
+function liveExecutePlace(c, isWaypoint){
+  liveStop('action');
+  try{ var di=document.getElementById('dest-input'); if(di && !isWaypoint) di.value=c.name; }catch(e){}
+  try{_navLog('live-exec',{wp:isWaypoint?1:0});}catch(e){}
+  var inNav=!!(STATE.navStarted||STATE.navActive||STATE.navPaused);
+  if(!isWaypoint) STATE._resumeAutoStart=true; // ルート計算後「案内開始」まで自動で進める（運転中に操作不要）
+  if(isWaypoint && inNav){
+    // 一時停止中でも経由地ルートで案内を再開する（startGpsTracking が navPaused を解除）
+    addWaypointToNav(c.name, {lat:c.lat, lng:c.lng, addr:c.addr||c.name});
+    return;
+  }
+  chatExecuteDest(c, false);
 }
 
 // ============================================================
@@ -4291,6 +4845,7 @@ function rerouteToNewDestGeo(newDest,newGeoData){
 // ============================================================
 function onHomeMicBtn(){
   unlockAudio();
+  if(liveMicButton(false)) return; // ★Live API: 有効ならリアルタイム会話（タップで接続／もう一度で切断）
   // Geminiキーがあればチャットモード、なければ従来動作
   var geminiKey = STATE.geminiApiKey || loadSt().geminiKey || '';
   if(geminiKey){
@@ -4536,6 +5091,7 @@ function startNavConfirmMicFlow(){
 // ============================================================
 function onNavMicBtn(){
   unlockAudio();
+  if(liveMicButton(true)) return; // ★Live API: 有効ならリアルタイム会話（タップで接続／もう一度で切断）
   var geminiKey = STATE.geminiApiKey || loadSt().geminiKey || '';
   if(geminiKey){
     if(CHAT.active){ chatMicButton(); return; } // チャット中: 聞き取り再開 or 終了
@@ -4644,7 +5200,10 @@ function handleSetDestinationFlowInNav(placeName, isWaypoint){
 // 経由地として追加（寄り道ルート）
 function addWaypointToNav(placeName, geoData){
   if(!STATE.currentMap || !STATE.currentDestGeo) return;
-  var mainDest = STATE.currentDestGeo; // メイン目的地を記憶
+  // ★修正: 寄り道中にさらに経由地を足しても最終目的地を失わない。名前も上書き前に控える
+  var mainDest = STATE._waypointMainDest || (STATE._resumeMainPending&&STATE._resumeMainPending.geo) || STATE.currentDestGeo; // メイン目的地を記憶
+  var mainDestName = STATE._waypointMainDest ? (STATE._waypointMainDestName||STATE.currentDest) : ((STATE._resumeMainPending&&STATE._resumeMainPending.name) || STATE.currentDest);
+  STATE._resumeMainPending = null;
   var origin = {lat: STATE.lastLat, lng: STATE.lastLng};
 
   // 既存ルート・トラッキングを止める
@@ -4688,7 +5247,7 @@ function addWaypointToNav(placeName, geoData){
 
       // 到着時にメイン目的地を⏸状態で再開
       STATE._waypointMainDest = mainDest;
-      STATE._waypointMainDestName = STATE.currentDest;
+      STATE._waypointMainDestName = mainDestName; // ★修正: 旧実装は経由地名で上書き後に控えていたため最終目的地名が失われていた
 
       // ナビ再開
       startGpsTracking(STATE.currentMap, geoData, 0);
@@ -4973,6 +5532,14 @@ function pauseNav(){
 
 function resumeNavFromPause(){
   if(!STATE.navPaused)return;
+  // ★経由地到着後の再開: 寄り道ルートの残りではなく、現在地から最終目的地へ引き直して自動で案内開始
+  if(STATE._resumeMainPending){
+    var _rm=STATE._resumeMainPending; STATE._resumeMainPending=null;
+    if(STATE.lastLat&&STATE.lastLng){STATE.originGeoData={lat:STATE.lastLat,lng:STATE.lastLng};}
+    STATE._resumeAutoStart=true;
+    rerouteToNewDestGeo(_rm.name,_rm.geo,_rm.name+'への案内を再開します。');
+    return;
+  }
   STATE.navPaused=false; STATE.navActive=true;
   STATE.userPanActive=false;
   if(STATE.userPanTimer){clearTimeout(STATE.userPanTimer);STATE.userPanTimer=null;}
@@ -7731,6 +8298,8 @@ function _playTtsAudio(seq,b64,text,onDone){
   },1400);
 }
 function speakTTSOnly(text,onDone){
+  // ★Live API: 会話中は案内音声を優先（AI音声を止め、案内を拾わないようマイク送信も止める）
+  try{ if(typeof LIVE!=='undefined' && LIVE.active){ var _lvEnd=liveNavSpeakBegin(text); if(_lvEnd){ var _lvOd=onDone; onDone=function(){ _lvEnd(); if(typeof _lvOd==='function')_lvOd(); }; } } }catch(_lve){}
   var s=loadSt();
   if(s.voice===false){if(typeof onDone==='function')onDone();return;}
   // ★読み辞書: 発話テキストのみ置換（表示は呼び出し側のshowAiBubbleで漢字のまま）。
@@ -9897,9 +10466,13 @@ function startGpsTracking(map,destGeo,fromStepIdx){
             // 到着チェック: 寄り道ルートの場合はメイン目的地に切り替え
             if(STATE._waypointMainDest){
               var mainDest=STATE._waypointMainDest;STATE._waypointMainDest=null;
+              var mainName=STATE._waypointMainDestName||'目的地';STATE._waypointMainDestName=null;
               pauseNav();
-              var msgWP='寄り道地点に到着しました。メインルートを再開しますか？';
+              // ★経由地→最終目的地: 再開ボタンで現在地から最終目的地へルートを引き直して案内する
+              STATE._resumeMainPending={name:mainName, geo:mainDest};
+              var msgWP=(STATE.currentDest||'寄り道地点')+'に到着しました。再開ボタンで'+mainName+'への案内を再開します。';
               speakTTS(msgWP); showAiBubble(msgWP);
+              setNavInstruction('⏸',mainName+'への案内は一時停止中','⏸ボタンで再開');
               STATE.currentDestGeo=mainDest;
               STATE._phase3=false; // ★フェーズ3: メイン目的地へ切替＝残距離が伸びるためラッチ解除
               // ⏸状態でユーザーに再開を委ねる
@@ -10180,7 +10753,8 @@ function exitNav(){
   STATE.userZoom=null;STATE.userPanActive=false;STATE.offRouteCount=0;STATE.rerouteInProgress=false;STATE.isReroute=false;
   STATE.geminiFlowState=null;STATE.geminiFlowData=null;STATE.navMicListening=false;
   STATE._firstGuideSpoken=false; // ★ 次のナビ開始で再び注意書きを発話できるよう戻す
-  STATE._waypointMainDest=null;
+  STATE._waypointMainDest=null;STATE._waypointMainDestName=null;STATE._resumeMainPending=null; // ★経由地状態もリセット
+  try{ if(typeof LIVE!=='undefined' && LIVE.active) liveStop('exit'); }catch(_lvx){} // ★Live API: ナビ終了で会話も切断
   STATE._phase3=false; // ★フェーズ3: ナビ終了でラッチ解除
   if(STATE.compassListener){window.removeEventListener('deviceorientation',STATE.compassListener,true);STATE.compassListener=null;}
   stopCamDriver(); // ★カメラ補間ループ停止
@@ -10240,6 +10814,7 @@ function startMic(){
 function stopMic(){
   // ★チャットモード中にオーバーレイの「キャンセル」が押された場合はチャット全体を終了する
   //   （旧実装は旧フローのrecogしか止めず、CHATが裏で聞き続けるバグがあった）
+  if(typeof LIVE!=='undefined' && LIVE.active){ liveStop('user'); return; } // ★Live API
   if(typeof CHAT!=='undefined' && CHAT.active){ chatStop(false); return; }
   if(recog)try{recog.abort();}catch(e){}stopMicUI();
 }
@@ -10293,6 +10868,13 @@ function initSettPanel(){
   if(s.homeAddr)document.getElementById('inp-home-addr').value=s.homeAddr;
   document.getElementById('tog-maps').classList.toggle('on',!!s.mapsOn);
   document.getElementById('tog-gemini').classList.toggle('on',!!s.geminiOn);
+  try{ // ★Live API 設定
+    document.getElementById('tog-live').classList.toggle('on',s.liveOn!==false);
+    document.getElementById('inp-live-model').value=s.liveModel||'';
+    document.getElementById('inp-live-model').placeholder='モデル名（空欄で '+LIVE_DEFAULT_MODEL+'）';
+    document.getElementById('inp-live-voice').value=s.liveVoice||'';
+    document.getElementById('inp-live-idle').value=s.liveIdleSec||'';
+  }catch(_lvs){}
   document.getElementById('tog-tts').classList.toggle('on',!!s.ttsOn);
   document.getElementById('tog-voice').classList.toggle('on',s.voice!==false);
   document.getElementById('tog-night').classList.toggle('on',s.night!==false);
@@ -10316,6 +10898,7 @@ function initSettPanel(){
   try{renderNavLog();}catch(_nlr){}   // ★実走ログ描画
 }
 
+function toggleLive(){var s=loadSt();var on=!(s.liveOn!==false);saveSt({liveOn:on});document.getElementById('tog-live').classList.toggle('on',on);if(!on&&typeof LIVE!=='undefined'&&LIVE.active)liveStop('user');}
 function toggleApi(key){var s=loadSt();var map={maps:'mapsOn',gemini:'geminiOn',tts:'ttsOn'};s[map[key]]=!s[map[key]];saveSt(s);document.getElementById('tog-'+key).classList.toggle('on',s[map[key]]);}
 function toggleSett(key){var s=loadSt();var cur=s[key]!==false;s[key]=!cur;saveSt(s);var ids={voice:'tog-voice',night:'tog-night'};document.getElementById(ids[key]).classList.toggle('on',s[key]);}
 function setSpeed(val,silent){['slow','normal','fast'].forEach(function(s){document.getElementById('spd-'+s).classList.toggle('sel',s===val);});if(!silent){saveSt({speed:val});try{_ttsPrefetched=false;prefetchCoreTts();}catch(e){}}} // ★修正: キャッシュキーは速さを含むため、話速変更で定型を再先読み
@@ -10374,6 +10957,11 @@ function saveSett(){
   var mapsKey=document.getElementById('inp-maps').value.trim();var geminiKey=document.getElementById('inp-gemini').value.trim();var ttsKey=document.getElementById('inp-tts').value.trim();
   saveSt({mapsKey:mapsKey,geminiKey:geminiKey,ttsKey:ttsKey,ttsOn:!!(ttsKey||mapsKey)}); // ★TTS恒久化: Mapsキーのみでも Google TTS を有効表示に
   STATE.mapsApiKey=mapsKey;STATE.geminiApiKey=geminiKey;STATE.ttsApiKey=ttsKey;
+  try{ // ★Live API 設定（空欄は既定値）
+    var _lm=document.getElementById('inp-live-model'),_lv=document.getElementById('inp-live-voice'),_li=document.getElementById('inp-live-idle');
+    var _liv=parseInt(_li&&_li.value,10);
+    saveSt({liveModel:_lm?_lm.value.trim():'', liveVoice:_lv?_lv.value.trim():'', liveIdleSec:(_liv>=10&&_liv<=300)?_liv:''});
+  }catch(_lvs){}
   // ★v23: 専用ボタンでしか保存できなかった項目も、この「保存する」1つでまとめて保存する。
   //   (1)自宅住所 …「自宅を登録する」を押し忘れても保存される。空欄の時は既存の登録を消さない。
   try{
