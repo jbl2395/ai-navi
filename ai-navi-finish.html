@@ -4461,7 +4461,7 @@ function liveConnect(key, cfg, seq){
     try{_navLog('live-close',{c:ev.code,r:String(ev.reason||'').slice(0,60),rd:LIVE.ready?1:0});}catch(e){}
     if(!LIVE.active) return;
     if(!LIVE.ready){ liveFail('close', ev.reason); return; }
-    liveStop('closed');
+    liveStop('closed', ev.code+(ev.reason?(' '+String(ev.reason).slice(0,80)):''));
   };
 }
 
@@ -4480,15 +4480,15 @@ function liveFail(why, reason){
 }
 
 // セッション終了（音声・WebSocket・マイクをすべて解放）
-function liveStop(why){
+function liveStop(why, detail){
   if(!LIVE.active && !LIVE.ws && !LIVE.stream) return;
-  try{_navLog('live-stop',{w:why||'',sec:Math.round((Date.now()-LIVE.startedAt)/1000),tx:LIVE.dg.tx,rx:LIVE.dg.rx,rxa:LIVE.dg.rxa,pl:LIVE.dg.play,ac:LIVE.ctx?LIVE.ctx.state:'none',n:LIVE.dg.note});}catch(e){}
+  try{_navLog('live-stop',{w:why||'',d:detail?String(detail).slice(0,80):'',sec:Math.round((Date.now()-LIVE.startedAt)/1000),tx:LIVE.dg.tx,rx:LIVE.dg.rx,rxa:LIVE.dg.rxa,pl:LIVE.dg.play,ac:LIVE.ctx?LIVE.ctx.state:'none',n:LIVE.dg.note});}catch(e){}
   LIVE.sessionSeq++; // 以後の受信・コールバックを無効化
   liveCleanup();
   LIVE.active=false; LIVE.ready=false; LIVE.ending=false;
   liveUiOff();
   if(why==='idle'){ try{chatBeep();}catch(e){} showAiBubble('無音が続いたため会話を終了しました'); }
-  else if(why==='closed'){ showAiBubble('会話を終了しました'); }
+  else if(why==='closed'){ showAiBubble('会話が切断されました'+(detail?('（'+detail+'）'):'')); }
   else if(why==='max'){ showAiBubble('会話の上限時間に達したため終了しました'); }
 }
 
@@ -4938,7 +4938,25 @@ function liveSearchPlaces(query, nearby, cb){
 function liveExecutePlace(c, isWaypoint){
   liveStop('action');
   try{ var di=document.getElementById('dest-input'); if(di && !isWaypoint) di.value=c.name; }catch(e){}
-  try{_navLog('live-exec',{wp:isWaypoint?1:0});}catch(e){}
+  // ★ホーム画面(#app表示中)かどうかは画面で判定する。前回の走行の状態フラグが残っていると、
+  //   ホーム画面なのに「案内中の目的地変更」に進み、見えない地図でルートを引いて地球儀のまま止まっていた。
+  var _app=document.getElementById('app');
+  var onHome=!!(_app && _app.style.display!=='none');
+  try{_navLog('live-exec',{wp:isWaypoint?1:0, home:onHome?1:0, ns:STATE.navStarted?1:0, na:STATE.navActive?1:0, np:STATE.navPaused?1:0, ci:(typeof CHAT!=='undefined'&&CHAT.isNav)?1:0});}catch(e){}
+  if(onHome){
+    STATE.navStarted=false; STATE.navActive=false; STATE.navPaused=false;
+    try{ if(typeof CHAT!=='undefined') CHAT.isNav=false; }catch(e){}
+    STATE._resumeAutoStart=true; // ルート計算後「案内開始」まで自動で進める（運転中に操作不要）
+    var geo={lat:c.lat, lng:c.lng, addr:c.addr||c.name};
+    try{ chatExecuteDest(c, false); }
+    catch(e){
+      try{_navLog('live-exec-err',{m:String(e&&e.message||'').slice(0,60)});}catch(_e){}
+      STATE.currentDest=c.name; STATE.currentGeoData=geo;
+      speakTTSOnly(c.name+'へ案内を開始します。');
+      setTimeout(function(){ startZoomFlow(c.name,'live',geo); }, 1200);
+    }
+    return;
+  }
   var inNav=!!(STATE.navStarted||STATE.navActive||STATE.navPaused);
   if(!isWaypoint) STATE._resumeAutoStart=true; // ルート計算後「案内開始」まで自動で進める（運転中に操作不要）
   if(isWaypoint && inNav){
