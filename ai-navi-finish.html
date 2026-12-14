@@ -539,6 +539,12 @@ body:not(.nav-mode) #x-sign{display:none !important;}
         <input class="api-inp" id="inp-live-voice" type="text" placeholder="AIの声（空欄で Aoede）" autocomplete="off" autocapitalize="off" spellcheck="false">
         <input class="api-inp" id="inp-live-idle" type="number" min="10" max="300" step="5" placeholder="無音切断 秒(30)" style="flex:0 0 120px;">
       </div>
+      <div class="api-lbl-hint" style="margin-top:10px;">AIの話す速さ（次の会話から反映）</div>
+      <div class="sel-grp" style="display:flex;gap:6px;">
+        <button class="sel-btn" id="live-spd-slower" onclick="setLiveSpeed('slower')">とてもゆっくり</button>
+        <button class="sel-btn sel" id="live-spd-slow" onclick="setLiveSpeed('slow')">ゆっくり</button>
+        <button class="sel-btn" id="live-spd-normal" onclick="setLiveSpeed('normal')">普通</button>
+      </div>
     </div>
     <div class="api-row">
       <div class="api-lbl">Google TTS API</div>
@@ -4331,7 +4337,8 @@ var LIVE={active:false, ready:false, isNav:false, ws:null, ctx:null, stream:null
 function liveSettings(){
   var s=loadSt();
   var idle=parseInt(s.liveIdleSec,10); if(!(idle>=10&&idle<=300)) idle=LIVE_DEFAULT_IDLE_SEC;
-  return {on:s.liveOn!==false, model:(s.liveModel||'').trim()||LIVE_DEFAULT_MODEL, voice:(s.liveVoice||'').trim()||LIVE_DEFAULT_VOICE, idleSec:idle};
+  var spd=(s.liveSpeed==='slower'||s.liveSpeed==='normal')?s.liveSpeed:'slow'; // 既定は「ゆっくり」
+  return {on:s.liveOn!==false, model:(s.liveModel||'').trim()||LIVE_DEFAULT_MODEL, voice:(s.liveVoice||'').trim()||LIVE_DEFAULT_VOICE, idleSec:idle, speed:spd};
 }
 function liveKey(){ return STATE.geminiApiKey || loadSt().geminiKey || ''; }
 function liveEnabled(){
@@ -4375,24 +4382,51 @@ function liveStart(isNav){
   liveUiOn();
   try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
   try{ if(!(window.google&&google.maps&&google.maps.places) && typeof loadMapsApi==='function') loadMapsApi(function(){}); }catch(e){} // ★施設検索の先読み
+  // ★iOS(Safari 17+): マイク開始で音声セッションの種類が切り替わると AudioContext が止まる。
+  //   タップの中で先に「再生＋録音」にしておき、途中で切り替わらないようにする（終了時に元へ戻す）
+  try{ if(navigator.audioSession){ LIVE._prevSessType=navigator.audioSession.type; navigator.audioSession.type='play-and-record'; } }catch(e){}
   // AudioContext はユーザー操作(タップ)の中で作る（iOSの再生権・マイク権のため）
-  try{
-    var AC=window.AudioContext||window.webkitAudioContext;
-    LIVE.ctx=new AC();
-    if(LIVE.ctx.state==='suspended') LIVE.ctx.resume().catch(function(){});
-    LIVE.outGain=LIVE.ctx.createGain();
-    var vol=loadSt().volume; LIVE.outGain.gain.value=(vol!==undefined?vol:100)/100;
-    LIVE.outGain.connect(LIVE.ctx.destination);
-  }catch(e){ liveFail('audio'); return; }
+  if(!liveMakeAudioCtx()){ liveFail('audio'); return; }
   navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1}})
   .then(function(stream){
     if(seq!==LIVE.sessionSeq||!LIVE.active){ stream.getTracks().forEach(function(t){t.stop();}); return; }
     LIVE.stream=stream;
-    liveResumeAudio();
-    liveConnect(key, cfg, seq);
+    // ★マイク開始で止まった AudioContext を立て直してから接続（最初の「どちらに行かれますか？」をタップ無しで鳴らす）
+    liveEnsureAudioRunning(seq, function(){ liveConnect(key, cfg, seq); });
   })
   .catch(function(){ if(seq===LIVE.sessionSeq) liveFail('mic'); });
   LIVE.connTimer=setTimeout(function(){ if(seq===LIVE.sessionSeq && LIVE.active && !LIVE.ready) liveFail('timeout'); }, LIVE_CONNECT_TIMEOUT_MS);
+}
+
+// 出力用 AudioContext を作る（作り直しにも使う）
+function liveMakeAudioCtx(){
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    var c=new AC();
+    if(c.state!=='running'){ try{ c.resume().catch(function(){}); }catch(e){} }
+    var g=c.createGain();
+    var vol=loadSt().volume; g.gain.value=(vol!==undefined?vol:100)/100;
+    g.connect(c.destination);
+    LIVE.ctx=c; LIVE.outGain=g;
+    return true;
+  }catch(e){ return false; }
+}
+// マイク開始直後: AudioContext が動いていなければ再開→ダメなら作り直す。
+//   iOS(WebKit)はマイク収録中のページには音声の自動再生を許すので、収録開始後に作り直した AudioContext は動ける。
+function liveEnsureAudioRunning(seq, cb){
+  var c=LIVE.ctx;
+  if(!c||c.state==='running'){ cb(); return; }
+  try{ c.resume().catch(function(){}); }catch(e){}
+  setTimeout(function(){
+    if(seq!==LIVE.sessionSeq||!LIVE.active) return;
+    if(LIVE.ctx && LIVE.ctx.state!=='running'){
+      var old=LIVE.ctx; LIVE.ctx=null; LIVE.outGain=null;
+      try{ old.close(); }catch(e){}
+      liveMakeAudioCtx();
+      LIVE.dg.note='ac-rebuilt';
+    }
+    cb();
+  }, 250);
 }
 
 function liveConnect(key, cfg, seq){
@@ -4474,6 +4508,8 @@ function liveCleanup(){
   if(LIVE.srcNode){ try{LIVE.srcNode.disconnect();}catch(e){} LIVE.srcNode=null; }
   if(LIVE.stream){ try{LIVE.stream.getTracks().forEach(function(t){t.stop();});}catch(e){} LIVE.stream=null; }
   if(LIVE.ctx){ var c=LIVE.ctx; LIVE.ctx=null; LIVE.outGain=null; try{c.close();}catch(e){} }
+  try{ if(navigator.audioSession && LIVE._prevSessType!==undefined){ navigator.audioSession.type=LIVE._prevSessType||'auto'; } }catch(e){} // ★音声セッションを元に戻す（案内音声への影響を避ける）
+  LIVE._prevSessType=undefined;
 }
 
 // ---------- 受信処理 ----------
@@ -4697,6 +4733,7 @@ function liveSystemPrompt(){
   var nav=!!(STATE.navActive||STATE.navStarted||STATE.navPaused);
   return 'あなたはカーナビアプリに搭載された、運転中のドライバー向け音声アシスタントです。必ず日本語で話してください。\n'
    +'話し方: 運転の邪魔にならないよう、1回の発話は1〜2文で簡潔に、聞き取りやすく。箇条書きや長い説明はしない。数字は「1.2キロ先」のように丸めて伝える。\n'
+   +liveSpeedInstruction()
    +'規則:\n'
    +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索し、候補を1〜2件だけ（名前と距離・方向）伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
@@ -4707,6 +4744,14 @@ function liveSystemPrompt(){
    +'6. 会話を終えたい様子なら短く挨拶して end_session を呼ぶ。\n'
    +'7. 「（アプリより）」で始まる発言はアプリからの指示で、ユーザーの発話ではない。\n\n'
    +'現在の状況:\n'+liveContextText();
+}
+
+// 話す速さ（Live APIの音声には速度の数値設定が無いため、指示で調整する）
+function liveSpeedInstruction(){
+  var v=liveSettings().speed;
+  if(v==='slower') return '話す速さ: とてもゆっくり話す。一語一語を区切り、文と文の間にしっかり間を置く。早口は厳禁。高齢の方にも聞き取りやすい速さで。\n';
+  if(v==='normal') return '話す速さ: 落ち着いた普通の速さで、はっきり話す。\n';
+  return '話す速さ: ゆっくり、はっきり話す。早口にならないよう、句読点ごとに少し間を置く。\n';
 }
 
 function liveContextText(){
@@ -10938,6 +10983,7 @@ function initSettPanel(){
     document.getElementById('inp-live-model').placeholder='モデル名（空欄で '+LIVE_DEFAULT_MODEL+'）';
     document.getElementById('inp-live-voice').value=s.liveVoice||'';
     document.getElementById('inp-live-idle').value=s.liveIdleSec||'';
+    setLiveSpeed(liveSettings().speed,true);
   }catch(_lvs){}
   document.getElementById('tog-tts').classList.toggle('on',!!s.ttsOn);
   document.getElementById('tog-voice').classList.toggle('on',s.voice!==false);
@@ -10962,6 +11008,7 @@ function initSettPanel(){
   try{renderNavLog();}catch(_nlr){}   // ★実走ログ描画
 }
 
+function setLiveSpeed(v,silent){['slower','slow','normal'].forEach(function(k){var el=document.getElementById('live-spd-'+k);if(el)el.classList.toggle('sel',k===v);});if(!silent)saveSt({liveSpeed:v});}
 function toggleLive(){var s=loadSt();var on=!(s.liveOn!==false);saveSt({liveOn:on});document.getElementById('tog-live').classList.toggle('on',on);if(!on&&typeof LIVE!=='undefined'&&LIVE.active)liveStop('user');}
 function toggleApi(key){var s=loadSt();var map={maps:'mapsOn',gemini:'geminiOn',tts:'ttsOn'};s[map[key]]=!s[map[key]];saveSt(s);document.getElementById('tog-'+key).classList.toggle('on',s[map[key]]);}
 function toggleSett(key){var s=loadSt();var cur=s[key]!==false;s[key]=!cur;saveSt(s);var ids={voice:'tog-voice',night:'tog-night'};document.getElementById(ids[key]).classList.toggle('on',s[key]);}
