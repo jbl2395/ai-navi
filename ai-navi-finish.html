@@ -5116,13 +5116,42 @@ function _rvFindIcs(road, kw, names, origin, dest, cb){
   end();
 }
 
+// ★現在地の取得（経由ルートの計算用）。ホーム画面ではGPSがまだ取れていないことが多く、
+//   1回目(高精度・8秒)が失敗すると「現在地が不明」で止まっていた。
+//   ①既知の現在地 ②高精度 ③低精度・長め(15秒・10分以内のキャッシュ可) ④保存してある最後の位置(3時間以内) の順に使う。
+//   cb(lat, lng, why)  why: 'denied'＝位置情報が許可されていない
+var LASTPOS_KEY='ainavi_lastpos', LASTPOS_TTL_MS=3*60*60*1000;
+function saveLastPos(la, ln){ try{ if(la&&ln) localStorage.setItem(LASTPOS_KEY, JSON.stringify({lat:la, lng:ln, at:Date.now()})); }catch(e){} }
+function loadLastPos(){ try{ var o=JSON.parse(localStorage.getItem(LASTPOS_KEY)||'null'); if(o&&o.lat&&o.lng&&Date.now()-o.at<LASTPOS_TTL_MS) return o; }catch(e){} return null; }
+setInterval(function(){ if(STATE.lastLat&&STATE.lastLng) saveLastPos(STATE.lastLat, STATE.lastLng); }, 60000);
+function getPosRobust(cb){
+  if(STATE.lastLat&&STATE.lastLng){ cb(STATE.lastLat, STATE.lastLng); return; }
+  var fallback=function(why){
+    var lp=loadLastPos();
+    try{_navLog('pos-fallback',{why:why, saved:lp?Math.round((Date.now()-lp.at)/60000):-1});}catch(e){}
+    if(lp && why!=='denied'){ cb(lp.lat, lp.lng); return; }
+    cb(null, null, why);
+  };
+  if(!navigator.geolocation){ fallback('nogeo'); return; }
+  var ok=function(pos){ var la=pos.coords.latitude, ln=pos.coords.longitude; saveLastPos(la, ln); cb(la, ln); };
+  navigator.geolocation.getCurrentPosition(ok, function(e1){
+    if(e1&&e1.code===1){ fallback('denied'); return; }
+    navigator.geolocation.getCurrentPosition(ok, function(e2){ fallback(e2&&e2.code===1?'denied':('err'+(e2?e2.code:''))); },
+      {enableHighAccuracy:false, timeout:15000, maximumAge:600000});
+  }, {enableHighAccuracy:true, timeout:8000, maximumAge:60000});
+}
+
 // 経由ルート案を計算。dest={lat,lng,name, cand?}
 function routeViaPlan(dest, road, viaNames, cb){
   var kw=routeViaKeyword(road);
   if(!kw){ cb({ok:false, error:'道路名がわかりません'}); return; }
-  var run=function(la, ln){
+  var run=function(la, ln, why){
     if(!(window.google&&google.maps&&google.maps.DirectionsService)){ cb({ok:false, error:'地図を読み込めませんでした'}); return; }
-    if(!la||!ln){ cb({ok:false, error:'現在地がわかりません'}); return; }
+    if(!la||!ln){
+      try{_navLog('via-noloc',{why:why||''});}catch(e){}
+      cb({ok:false, error:(why==='denied'?'位置情報が許可されていません。iPhoneの設定でSafariの位置情報を「許可」にしてもらう':'現在地が取れませんでした。少し待ってからもう一度試してもらう')});
+      return;
+    }
     var dsvc=new google.maps.DirectionsService(), OK=google.maps.DirectionsStatus.OK;
     var origin={lat:la, lng:ln};
     var base=function(){ return {origin:new google.maps.LatLng(la,ln), destination:new google.maps.LatLng(dest.lat,dest.lng), travelMode:google.maps.TravelMode.DRIVING, avoidHighways:false, region:'jp', language:'ja'}; };
@@ -5167,10 +5196,7 @@ function routeViaPlan(dest, road, viaNames, cb){
       });
     });
   };
-  var go=function(){
-    if(STATE.lastLat&&STATE.lastLng) run(STATE.lastLat, STATE.lastLng);
-    else getCurrentLatLng(function(la,ln){ run(la,ln); });
-  };
+  var go=function(){ getPosRobust(run); };
   if(!(window.google&&google.maps&&google.maps.places) && typeof loadMapsApi==='function') loadMapsApi(function(){ go(); });
   else go();
 }
@@ -5953,8 +5979,8 @@ function searchNearbyPlaces(keyword, lat, lng, fromNav){
 function getCurrentLatLng(callback){
   if(STATE.lastLat && STATE.lastLng){ callback(STATE.lastLat, STATE.lastLng); return; }
   navigator.geolocation.getCurrentPosition(
-    function(pos){ callback(pos.coords.latitude, pos.coords.longitude); },
-    function(){ callback(null, null); },
+    function(pos){ saveLastPos(pos.coords.latitude, pos.coords.longitude); callback(pos.coords.latitude, pos.coords.longitude); },
+    function(){ var lp=loadLastPos(); if(lp) callback(lp.lat, lp.lng); else callback(null, null); },
     {enableHighAccuracy:true, timeout:8000, maximumAge:5000}
   );
 }
