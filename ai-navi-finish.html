@@ -4782,6 +4782,92 @@ function liveNavSpeakBegin(text){
 }
 
 // ---------- ツール（Function Calling） ----------
+// ============================================================
+// ★道路指定の経由ルートは確認せずに案内する（VIA_NOCONFIRM）
+//   以前: plan_route_via の結果が大きな遠回り(far)だと、AIが「遠回りなので通常ルートにしますか？」と聞き返し、
+//         返事の「いい」を断りと取って通常ルートに戻していた（国道42号→ノーリツプレシジョン 通常45分/経由78分）。
+//   今:   plan_route_via が指定道路を通るルートを作れたら、アプリがその場で経由ルートを確定して案内を始める。
+//         遠回りの分数は確認の材料ではなく、出発時の読み上げ（通常より約N分長くなります）に使う。
+//         作れなかった時（uses_road:false）は「◯◯を通るルートが見つからないため、通常ルートで案内します」で通常ルート。
+//         経由で始めた後に通常ルートへ戻すのは、「普通の道で」「早い方で」「通常ルート」等とはっきり言われた時だけ。
+//   false で従来の動作（AIが結果を伝えて同意を確認する）に戻る。
+// ============================================================
+var VIA_NOCONFIRM_ENABLE=true;
+var VIA_NOCONFIRM_TELL_MIN=10;       // 通常よりこの分数以上長い時だけ「通常より約N分長くなります」と伝える
+var VIA_NOCONFIRM_KEEP_MS=10*60*1000; // 確認なしで経由案内を始めてから、この間の set_destination（同じ行き先）は経由を捨てない
+var ROUTE_VIA_NOCFM=null;            // 確認なしで経由ルートを始めた記録 {at, lat, lng, kw}
+// 通常ルートへ戻すはっきりした言い方（「いい」「うん」だけでは戻さない）。見つかればその発話を返す
+var VIA_REVERT_RE=/通常|普通の(道|ルート|経路)|普通で|普段の(道|ルート)|いつもの(道|ルート)|早い方|速い方|はやい方|早いほう|速いほう|最短|近い方|経由(しない|しなく|なし|無し|やめ)|通らな(い|くて)|やっぱり(やめ|普通|通常)/;
+function viaRevertUtterance(texts){
+  var hit='';
+  (texts||[]).forEach(function(t){ var s=String(t||'').replace(/[\s　]/g,''); if(!hit && s && VIA_REVERT_RE.test(s)) hit=s; });
+  return hit;
+}
+function _viaLiveUserTexts(){
+  var t=[LIVE.userText||''];
+  try{ (LIVE.transcript||[]).filter(function(x){ return x.r==='user'; }).slice(-2).forEach(function(x){ t.push(x.t||''); }); }catch(e){}
+  return t;
+}
+function _viaTxtUserTexts(){
+  var t=[];
+  try{ (TXT.history||[]).filter(function(h){ return h.role==='user' && h.parts && h.parts[0] && h.parts[0].text; }).slice(-2).forEach(function(h){ t.push(h.parts[0].text); }); }catch(e){}
+  return t;
+}
+// plan_route_via の結果を受けて、確認なしで案内を始める。始めない時は null（従来どおり結果をAIへ返す）
+//   戻り値 {res: AIへ返す結果, run: 案内開始の処理}
+function routeViaNoConfirm(res, dest, how){
+  if(!VIA_NOCONFIRM_ENABLE || !res || res.ok===false) return null;
+  var kw=routeViaKeyword(res.road||'');
+  if(res.uses_road){
+    var ap=routeViaApply();
+    if(!ap.ok){ try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:res.via_min, adopt:0, why:'apply', how:how});}catch(e){} return null; }
+    var extra=Math.round((res.via_min||0)-(res.normal_min||0));
+    ROUTE_VIA_NOCFM={at:Date.now(), lat:dest.lat, lng:dest.lng, kw:kw};
+    STATE._viaNoCfmMsg={at:Date.now(), extra:(extra>=VIA_NOCONFIRM_TELL_MIN?extra:0)};
+    try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:res.via_min, adopt:1, far:res.far?1:0, how:how});}catch(e){}
+    return {res:{ok:true, started:true, uses_road:true, road:res.road, destination:res.destination, destination_area:res.destination_area,
+                 via_km:res.via_km, via_min:res.via_min, normal_km:res.normal_km, normal_min:res.normal_min, extra_min:extra,
+                 note:'アプリが'+kw+'経由のルートで案内を開始しました。確認は不要です。遠回りでも「通常ルートにしますか」とは聞かないこと。マイクは自動で切れます'},
+            run:ap.run};
+  }
+  // 指定道路を通るルートが作れなかった: 行き先（候補・自宅）があれば通常ルートで案内を始める
+  var c=dest&&dest.cand;
+  if(!c){ try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:-1, adopt:0, why:'noroad-nodest', how:how});}catch(e){} return null; }
+  var fail=kw+'を通るルートが見つからないため、通常ルートで案内します。';
+  try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:-1, adopt:0, why:'noroad', how:how});}catch(e){}
+  return {res:{ok:true, started:true, uses_road:false, road:res.road, normal_km:res.normal_km, normal_min:res.normal_min,
+               note:'「'+kw+'」を通るルートが見つからないため、アプリが通常ルートで案内を開始しました。確認は不要です。マイクは自動で切れます'},
+          run:function(){
+            STATE.routeVia=null; ROUTE_VIA_NOCFM=null;
+            STATE._viaNoCfmMsg={at:Date.now(), fail:fail};
+            if(c.isHome){ liveStop('action'); goHomeNav({geo:{lat:c.lat, lng:c.lng, addr:c.addr}, keepPref:true}); return; }
+            liveExecutePlace(c, false);
+          }};
+}
+// 確認なしで経由案内を始めた直後に、同じ行き先の set_destination が来た時は経由を捨てない。
+//   ユーザーが通常ルートをはっきり求めていたら false（その発話をログに残す）
+function viaNoCfmKeep(c, texts, how){
+  var r=ROUTE_VIA_NOCFM;
+  if(!VIA_NOCONFIRM_ENABLE || !r || !c || Date.now()-r.at>VIA_NOCONFIRM_KEEP_MS || !STATE.routeVia) return false;
+  if(_liveDistM(r.lat,r.lng,c.lat,c.lng)>=ROUTE_VIA_DEST_MATCH_M) return false;
+  var u=viaRevertUtterance(texts);
+  if(u){ try{_navLog('via-revert',{kw:r.kw, u:u.slice(0,30), how:how});}catch(e){} ROUTE_VIA_NOCFM=null; return false; }
+  try{_navLog('via-nocfm',{kw:r.kw, adopt:1, why:'keep-setdest', how:how});}catch(e){}
+  return true;
+}
+// 出発時の発話に、遠回りの分数／見つからなかった旨を足す（1回だけ）
+function viaNoCfmDecorateMsg(msg){
+  var o=STATE._viaNoCfmMsg; if(!o) return msg;
+  STATE._viaNoCfmMsg=null;
+  if(Date.now()-o.at>3*60*1000) return msg;
+  if(o.fail) return o.fail+String(msg||'').replace('ルート案内を開始します。','');
+  if(o.extra>0){
+    var add='通常より約'+o.extra+'分長くなります。';
+    return (msg.indexOf('案内します。')>=0)?msg.replace('案内します。','案内します。'+add):(msg+add);
+  }
+  return msg;
+}
+
 var LIVE_TOOLS=[
   {name:'search_places',
    description:'行き先・立ち寄り先の候補を地図で検索する。ユーザーが場所名・施設名・ジャンル（コンビニ、ガソリンスタンド、トイレ、ラーメン屋等）を言ったら必ず最初にこれを呼ぶ。結果の候補をユーザーに短く伝え、どれにするか同意を得ること。',
@@ -4819,6 +4905,8 @@ var LIVE_TOOLS=[
    parameters:{type:'object', properties:{name:{type:'string', description:'電話帳に実在する登録名'}}, required:['name']}},
   {name:'end_session', description:'ユーザーが会話を終えたい時（「ありがとう」「もういい」「終わり」等）に呼ぶ。短く挨拶してから呼ぶこと', parameters:{type:'object', properties:{}}}
 ];
+// ★VIA_NOCONFIRM: plan_route_via はアプリが案内まで始めるので、「同意を得たら apply_route_plan」の説明を差し替える
+if(VIA_NOCONFIRM_ENABLE){ LIVE_TOOLS.forEach(function(t){ if(t.name==='plan_route_via') t.description='ユーザーが「京奈和道路を通って」「国道42号経由で」など通る道路を指定した時に呼ぶ。指定道路を通るルートを計算し、作れたらアプリがその道路経由で案内を自動開始する（遠回りでも確認しない）。作れなければ通常ルートで自動開始する。行き先は candidate_id（search_places の候補）、destination（行き先の名前）、to_home（自宅）、どれも無ければ今の目的地。'; }); }
 
 function liveSystemPrompt(){
   var nav=!!(STATE.navActive||STATE.navStarted||STATE.navPaused);
@@ -4830,7 +4918,9 @@ function liveSystemPrompt(){
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
    +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
-   +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の destination（正式名称）と地域も伝える。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
+   +(VIA_NOCONFIRM_ENABLE
+     ?'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の started が true なら、アプリが既に案内を始めている。遠回りでも「通常ルートにしますか」「よろしいですか」と聞き返さず、apply_route_plan や set_destination も呼ばない。通常ルートに戻すのは、ユーザーが「普通の道で」「早い方で」「通常ルートで」とはっきり言った時だけ（set_destination）。「いい」「うん」だけでは戻さない。\n'
+     :'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の destination（正式名称）と地域も伝える。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n')
    +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
    +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
    +'4b. search_places で見つからない会社名・施設名は、Google 検索で正式名称や所在地の住所を調べ、その正式名称か住所で search_places をもう一度呼ぶ。それでも無ければ、もう少し詳しく（地名など）教えてほしいと頼む。\n'
@@ -4902,12 +4992,19 @@ function liveHandleToolCalls(calls){
           if(_rd && !liveUserSaidGeneral()){ reply({ok:false, error:'ユーザーは「'+_rd+'」を通るよう指定しています。先に plan_route_via(road="'+_rd+'", candidate_id='+args.candidate_id+') を呼んで結果を伝えてください'}); return; }
         }
         if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
+        // ★確認なしで道路経由の案内を始めた直後の set_destination（同じ行き先）は経由のまま（はっきり通常ルートと言われた時だけ戻す）
+        if(fc.name==='set_destination' && viaNoCfmKeep(c, _viaLiveUserTexts(), 'live')){
+          reply({ok:true, message:'指定の道路経由で案内します。マイクを切断します'});
+          finalAction=function(){ liveExecutePlace(c, false); };
+          return;
+        }
         // ★直前にAIが確認したのが「この行き先の道路経由ルート」なら、set_destination でも経由ルートで案内する
         if(fc.name==='set_destination' && _livePlanForCand(ROUTE_VIA_PLAN, c) && _liveMentionsPlan((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'', ROUTE_VIA_PLAN)){
           var apS=routeViaApply();
           if(apS.ok){ reply({ok:true, message:'経由ルートで設定しました。マイクを切断します'}); try{_navLog('live-yes',{how:'via-setdest'});}catch(e){} finalAction=apS.run; return; }
         }
         reply({ok:true, message:'設定しました。マイクを切断します'});
+        if(fc.name==='set_destination' && (STATE.routeVia||ROUTE_VIA_PLAN)){ try{_navLog('via-revert',{kw:(STATE.routeVia||ROUTE_VIA_PLAN).kw, u:String(viaRevertUtterance(_viaLiveUserTexts())||LIVE.userText||'').replace(/[\s　]/g,'').slice(0,30), how:'live-setdest'});}catch(e){} } // ★経由を捨てて通常ルートにした理由（どの発話か）
         if(fc.name==='set_destination'){ STATE.routeVia=null; setRoutePref(!!args.general_road || liveUserSaidGeneral()); } // 普通のルートで行き先を決め直した／一般道路の指定
         finalAction=function(){ liveExecutePlace(c, fc.name==='add_waypoint'); };
         return;
@@ -4915,7 +5012,11 @@ function liveHandleToolCalls(calls){
         pendingAsync++;
         routeViaResolveDest(args, function(dest, err){
           if(!dest){ reply({ok:false, error:err}); if(--pendingAsync===0) done(); return; }
-          routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){ reply(res); if(--pendingAsync===0) done(); });
+          routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){
+            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'live'); }catch(e){ nc=null; }
+            if(nc){ reply(nc.res); finalAction=nc.run; } else reply(res); // ★確認せずに案内を開始（VIA_NOCONFIRM）
+            if(--pendingAsync===0) done();
+          });
         });
         return;
       case 'apply_route_plan':
@@ -5706,7 +5807,9 @@ function txtSystemPrompt(){
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
    +'4. 家・自宅に帰りたい時は navigate_home（確認不要）。「京奈和道路経由で家に帰りたい」のように道路の指定があれば plan_route_via(to_home=true) を使う。\n'
    +'4c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける（候補を確かめる時に「一般道路で」と添える）。\n'
-   +'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼び、「◯◯経由 約N分（+M分）でよろしいですか？」の形で聞く。同意したら apply_route_plan。far が true なら「遠回りです。通常ルートにしますか？」と聞く。uses_road が false なら、通れないと伝え通常ルートにするか聞く。\n'
+   +(VIA_NOCONFIRM_ENABLE
+     ?'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼ぶ。結果の started が true ならアプリが既に案内を始めているので、確認や「通常ルートにしますか」の質問はしない。通常ルートに戻すのは「普通の道で」「早い方で」「通常ルートで」とはっきり言われた時だけ。\n'
+     :'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼び、「◯◯経由 約N分（+M分）でよろしいですか？」の形で聞く。同意したら apply_route_plan。far が true なら「遠回りです。通常ルートにしますか？」と聞く。uses_road が false なら、通れないと伝え通常ルートにするか聞く。\n')
    +'5. 音声の会話から引き継いだ場合は、その流れを踏まえて続ける。\n\n'
    +'現在の状況:\n'+liveContextText()
    +(cands?('\n直前の検索候補(candidate_id): '+cands):'');
@@ -5768,7 +5871,10 @@ function txtStep(seq, depth){
           var _rdT=''; TXT.history.forEach(function(h){ if(h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && !routePrefFromText(h.parts[0].text)){ var x=routeViaRoadFromText(h.parts[0].text); if(x) _rdT=x; } });
           if(_rdT){ reply({ok:false, error:'ユーザーは「'+_rdT+'」を通るよう指定しています。先に plan_route_via(road="'+_rdT+'", candidate_id='+args.candidate_id+') を呼んでください'}); return; }
         }
+        // ★確認なしで道路経由の案内を始めた直後の set_destination（同じ行き先）は経由のまま
+        if(viaNoCfmKeep(c, _viaTxtUserTexts(), 'txt')){ reply({ok:true}); finalAction=function(){ homeAnswerClear(); liveExecutePlace(c, false); }; return; }
         reply({ok:true});
+        if(STATE.routeVia||ROUTE_VIA_PLAN){ try{_navLog('via-revert',{kw:(STATE.routeVia||ROUTE_VIA_PLAN).kw, u:String(viaRevertUtterance(_viaTxtUserTexts())||_viaTxtUserTexts().slice(-1)[0]||'').replace(/[\s　]/g,'').slice(0,30), how:'txt-setdest'});}catch(e){} } // ★経由を捨てた理由
         STATE.routeVia=null; // 普通のルートで行き先を決め直した
         setRoutePref(!!args.general_road || TXT.history.some(function(h){ return h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && routePrefFromText(h.parts[0].text); }));
         finalAction=function(){ homeAnswerClear(); liveExecutePlace(c, false); };
@@ -5777,7 +5883,11 @@ function txtStep(seq, depth){
         homeAnswer(String(args.road||'').slice(0,12)+'経由のルートを調べています…', false, true);
         routeViaResolveDest(args, function(dest, err){
           if(!dest){ reply({ok:false, error:err}); if(--pending===0) finish(); return; }
-          routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){ reply(res); if(--pending===0) finish(); });
+          routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){
+            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'txt'); }catch(e){ nc=null; }
+            if(nc){ reply(nc.res); var _run=nc.run; finalAction=function(){ homeAnswerClear(); _run(); }; } else reply(res); // ★確認せずに案内を開始（VIA_NOCONFIRM）
+            if(--pending===0) finish();
+          });
         });
       } else if(fc.name==='apply_route_plan'){
         var ap=routeViaApply();
@@ -6400,6 +6510,7 @@ function navStartMsg(destGeo){
     else if(gen) msg='一般道路で'+(home?'自宅まで':'')+'案内します。'+rest; // ★「一般道路で（自宅まで）案内します。」
     else if(home) msg='自宅まで案内します。'+rest;
   }catch(e){}
+  try{ msg=viaNoCfmDecorateMsg(msg); }catch(e){} // ★確認なしの道路経由: 「通常より約N分長くなります。」／見つからなかった旨
   return msg;
 }
 
