@@ -4749,7 +4749,8 @@ var LIVE_TOOLS=[
    }, required:['query']}},
   {name:'set_destination',
    description:'ユーザーが候補に同意した時（「それでいい」「そこにして」「はい」等）に、最終目的地として設定し案内を自動開始する。search_places の結果にある candidate_id だけを指定できる。呼ぶとマイクは自動で切れる。',
-   parameters:{type:'object', properties:{candidate_id:{type:'integer', description:'search_places が返した候補のid'}}, required:['candidate_id']}},
+   parameters:{type:'object', properties:{candidate_id:{type:'integer', description:'search_places が返した候補のid'},
+     general_road:{type:'boolean', description:'ユーザーが「一般道路で」「下道で」「有料道路(高速)を使わずに」と言っていたら true（高速道路・有料道路を通らない）'}}, required:['candidate_id']}},
   {name:'add_waypoint',
    description:'ルート案内中に、ユーザーが同意した候補を経由地（寄り道先）として追加し、経由地への案内を自動開始する。経由地に着いたら最終目的地へ戻れる。search_places の結果にある candidate_id だけを指定できる。呼ぶとマイクは自動で切れる。',
    parameters:{type:'object', properties:{candidate_id:{type:'integer', description:'search_places が返した候補のid'}}, required:['candidate_id']}},
@@ -4765,7 +4766,10 @@ var LIVE_TOOLS=[
    description:'plan_route_via の結果をユーザーに伝え、同意を得た時（「それで」「はい」等）に呼ぶ。その道路経由で案内を自動開始する。呼ぶとマイクは自動で切れる。',
    parameters:{type:'object', properties:{}}},
   {name:'get_nav_status', description:'現在の案内状態（目的地、残り距離、到着予定、現在地座標、進行方向）を取得する', parameters:{type:'object', properties:{}}},
-  {name:'navigate_home', description:'ユーザーが自宅に帰りたい・家まで案内してと言った時に呼ぶ（確認は不要）。登録済みの自宅住所への案内を自動開始しマイクは切れる。通る道路の指定（「京奈和道路経由で家に帰りたい」等）がある時はこれではなく plan_route_via(to_home=true) を使う', parameters:{type:'object', properties:{}}},
+  {name:'navigate_home', description:'ユーザーが自宅に帰りたい・家まで案内してと言った時に呼ぶ（確認は不要）。登録済みの自宅住所への案内を自動開始しマイクは切れる。通る道路の指定（「京奈和道路経由で家に帰りたい」等）がある時はこれではなく plan_route_via(to_home=true) を使う',
+   parameters:{type:'object', properties:{general_road:{type:'boolean', description:'「一般道路で」「下道で」「有料道路(高速)を使わずに」なら true'}}}},
+  {name:'change_route_type', description:'案内中・目的地確定後に「一般道路にして」「有料道路を使わないで」（general_road=true）や「高速を使っていい」（false）と言われた時に呼ぶ。今の目的地へのルートを引き直して自動で案内する。マイクは切れる',
+   parameters:{type:'object', properties:{general_road:{type:'boolean', description:'高速道路・有料道路を通らないなら true、通ってよいなら false'}}, required:['general_road']}},
   {name:'pause_navigation', description:'案内を一時停止する', parameters:{type:'object', properties:{}}},
   {name:'resume_navigation', description:'一時停止中の案内を再開する', parameters:{type:'object', properties:{}}},
   {name:'call_contact', description:'「電話して」「かけて」と明示された時だけ、電話帳の相手に発信する。場所の案内と混同しないこと',
@@ -4782,6 +4786,7 @@ function liveSystemPrompt(){
    +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索し、候補を1〜2件だけ（名前と距離・方向）伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
+   +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
    +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先が未決なら先に search_places で行き先の同意を得てから（同じ発言に行き先があれば検索して候補を確かめてから）、plan_route_via を呼ぶ。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
    +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
    +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
@@ -4810,6 +4815,7 @@ function liveContextText(){
   t+='\n目的地: '+(STATE._resumeMainPending?STATE._resumeMainPending.name:(STATE._waypointMainDestName||STATE.currentDest||'なし'));
   if(STATE._waypointMainDest) t+='\n寄り道中の経由地: '+(STATE.currentDest||'');
   if(STATE.routeVia) t+='\n指定した経由道路: '+STATE.routeVia.road;
+  if(STATE.routePref&&STATE.routePref.general) t+='\nルートの種類: 一般道路（高速・有料道路を使わない）';
   t+='\n自宅登録: '+(s.homeAddr?'あり':'なし');
   t+='\n電話帳: '+(pb.length?pb.map(function(p){return p.name;}).join('、'):'なし');
   return t;
@@ -4841,7 +4847,7 @@ function liveHandleToolCalls(calls){
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
         if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
         reply({ok:true, message:'設定しました。マイクを切断します'});
-        if(fc.name==='set_destination') STATE.routeVia=null; // 普通のルートで行き先を決め直した
+        if(fc.name==='set_destination'){ STATE.routeVia=null; setRoutePref(!!args.general_road || liveUserSaidGeneral()); } // 普通のルートで行き先を決め直した／一般道路の指定
         finalAction=function(){ liveExecutePlace(c, fc.name==='add_waypoint'); };
         return;
       case 'plan_route_via':
@@ -4861,7 +4867,14 @@ function liveHandleToolCalls(calls){
         reply(liveNavStatus()); return;
       case 'navigate_home':
         reply({ok:true});
-        finalAction=function(){ liveStop('action'); try{goHomeByVoice();}catch(e){} };
+        var _gh=!!args.general_road || liveUserSaidGeneral();
+        finalAction=function(){ liveStop('action'); try{ goHomeNav({general:_gh}); }catch(e){} };
+        return;
+      case 'change_route_type':
+        var ct=routeChangeType(!!args.general_road);
+        if(!ct.ok){ reply({ok:false, error:ct.error}); return; }
+        reply({ok:true, message:'ルートを引き直します。マイクを切断します'});
+        finalAction=ct.run;
         return;
       case 'pause_navigation':
         if(STATE.navStarted&&!STATE.navPaused){ pauseNav(); reply({ok:true}); } else reply({ok:false, error:'案内中ではありません'});
@@ -5235,7 +5248,7 @@ function routeViaApply(){
   try{_navLog('via-apply',{kw:p.kw, n:p.points.length});}catch(e){}
   var msg=p.kw+'経由のルートに変更します。';
   return {ok:true, plan:p, run:function(){
-    if(p.cand && p.cand.isHome){ goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true}); return; }
+    if(p.cand && p.cand.isHome){ goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
     if(p.cand){ liveExecutePlace(p.cand, false); return; }
     liveStop('action');
     // 寄り道中・寄り道後の一時停止中: 最終目的地へ戻る時に経由ルートを使う
@@ -5246,6 +5259,25 @@ function routeViaApply(){
     STATE._resumeAutoStart=true;
     if(STATE.lastLat&&STATE.lastLng) STATE.originGeoData={lat:STATE.lastLat, lng:STATE.lastLng};
     rerouteToNewDestGeo(STATE.currentDest||p.dest.name, STATE.currentGeoData||{lat:p.dest.lat, lng:p.dest.lng, addr:p.dest.name}, msg);
+  }};
+}
+
+// 案内中に「一般道路にして」等: 今の目的地へ引き直して自動開始
+function routeChangeType(general){
+  var g=null, n=null;
+  if(STATE._resumeMainPending){ g=STATE._resumeMainPending.geo; n=STATE._resumeMainPending.name; }
+  else if(STATE._waypointMainDest){ g=STATE._waypointMainDest; n=STATE._waypointMainDestName; }
+  else if(STATE.navStarted||STATE.navActive||STATE.navPaused){ g=STATE.currentDestGeo||STATE.currentGeoData; n=STATE.currentDest; }
+  if(!g) return {ok:false, error:'案内中ではありません。行き先を決める時に general_road を指定してください'};
+  return {ok:true, run:function(){
+    try{ if(typeof LIVE!=='undefined' && LIVE.active) liveStop('action'); }catch(e){}
+    setRoutePref(general);
+    if(general) STATE.routeVia=null; // 一般道路にするなら高速の経由指定は外す
+    var msg=general?'一般道路のルートに変更します。':'高速道路も使うルートに変更します。';
+    if(STATE._waypointMainDest||STATE._resumeMainPending){ speakTTSOnly(msg); showAiBubble(msg); return; } // 寄り道後のルートで使う
+    STATE._resumeAutoStart=true;
+    if(STATE.lastLat&&STATE.lastLng) STATE.originGeoData={lat:STATE.lastLat, lng:STATE.lastLng};
+    rerouteToNewDestGeo(n||'目的地', STATE.currentGeoData||{lat:g.lat, lng:g.lng, addr:n}, msg);
   }};
 }
 
@@ -5305,22 +5337,43 @@ function _rvMarkPassed(cur){
   });
   for(var k=0;k<last;k++) rv.points[k].passed=true;
 }
+function _rvIsGeneralRoad(road){ return /^(国道|県道|府道|都道|道道|市道|町道|村道)|号線?$/.test(String(road||'')); }
+// ★ルートの種類（一般道路で）を発話・入力文から読み取る
+function routePrefFromText(text){
+  return /一般道|下道|したみち|有料(道路)?(を)?(使わ|避け|通らな|なし|無し)|高速(道路)?(を)?(使わ|避け|通らな|乗らな|なし|無し)/.test(String(text||'').replace(/[\s　]/g,''));
+}
+function liveUserSaidGeneral(){
+  var t=[LIVE.userText||''];
+  try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user') t.push(x.t||''); }); }catch(e){}
+  return t.some(routePrefFromText);
+}
+function setRoutePref(general){ STATE.routePref=general?{general:true}:null; try{_navLog('route-pref',{g:general?1:0});}catch(e){} }
+
 // 出発時の発話の前半: 指定道路を通るルートなら「高速道路を通るルートです。◯◯経由で」
 function routeViaStartMsg(destGeo){
   var rv=STATE.routeVia;
   if(!rv||!routeViaRemain(destGeo,{lat:STATE.lastLat,lng:STATE.lastLng}).length) return '';
   var road=String(rv.road||rv.kw).replace(/(を経由して|を経由|経由で|経由|を通って|を通る|を使って|で)$/,'');
-  var general=/^(国道|県道|府道|都道|道道|市道|町道|村道)|号線?$/.test(road);
+  var general=_rvIsGeneralRoad(road);
   return (general?'':'高速道路を通るルートです。')+road+'経由で'; // 続きは「案内します。」／「自宅まで案内します。」
 }
 // DirectionsService のリクエストに経由点を入れる（既にある waypoints の後ろに足す）
 function routeViaInject(req, destGeo, cur, opts){
+  // ★一般道路で（高速道路・有料道路を使わない）: このトリップ中のすべてのルート計算に効かせる
+  if(STATE.routePref && STATE.routePref.general){ req.avoidHighways=true; req.avoidTolls=true; }
   var r=routeViaRemain(destGeo, cur, opts);
   if(!r.length) return req;
+  if(STATE.routePref && STATE.routePref.general && _rvIsGeneralRoad(STATE.routeVia.road)){
+    // 一般道（国道◯号等）経由なら高速を避けたまま経由点だけ入れる
+    req.waypoints=(req.waypoints||[]).concat(r.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })).slice(0,25);
+    req.provideRouteAlternatives=false;
+    return req;
+  }
   var w=r.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; });
   req.waypoints=(req.waypoints||[]).concat(w).slice(0,25);
   req.provideRouteAlternatives=false; // 経由点付きでは代替ルートは返らない
   req.avoidHighways=false;            // 指定道路（高速扱いの道路も）を通すため
+  req.avoidTolls=false;
   try{_navLog('via-inj',{n:w.length});}catch(e){}
   return req;
 }
@@ -5330,7 +5383,7 @@ function routeViaInject(req, destGeo, cur, opts){
 //   マイク会話中に窓をタップすると録音を即中止し、それまでの会話を引き継いで文字で続ける。
 // ============================================================
 var TXT={history:[], busy:false, seq:0, lastAt:0};
-var TXT_TOOL_NAMES=['search_places','set_destination','navigate_home','plan_route_via','apply_route_plan'];
+var TXT_TOOL_NAMES=['search_places','set_destination','navigate_home','plan_route_via','apply_route_plan','change_route_type'];
 var TXT_MAX_STEPS=4;          // 1回の入力で関数呼び出しを繰り返す上限
 var TXT_RESET_MS=5*60*1000;   // これ以上間が空いたら文字の会話を仕切り直す
 
@@ -5407,6 +5460,7 @@ function txtSystemPrompt(){
    +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
    +'4. 家・自宅に帰りたい時は navigate_home（確認不要）。「京奈和道路経由で家に帰りたい」のように道路の指定があれば plan_route_via(to_home=true) を使う。\n'
+   +'4c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける（候補を確かめる時に「一般道路で」と添える）。\n'
    +'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼び、「◯◯経由 約N分（+M分）でよろしいですか？」の形で聞く。同意したら apply_route_plan。uses_road が false なら、通れないと伝え通常ルートにするか聞く。\n'
    +'5. 音声の会話から引き継いだ場合は、その流れを踏まえて続ける。\n\n'
    +'現在の状況:\n'+liveContextText()
@@ -5467,6 +5521,7 @@ function txtStep(seq, depth){
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
         reply({ok:true});
         STATE.routeVia=null; // 普通のルートで行き先を決め直した
+        setRoutePref(!!args.general_road || TXT.history.some(function(h){ return h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && routePrefFromText(h.parts[0].text); }));
         finalAction=function(){ homeAnswerClear(); liveExecutePlace(c, false); };
       } else if(fc.name==='plan_route_via'){
         pending++;
@@ -5482,7 +5537,12 @@ function txtStep(seq, depth){
         finalAction=function(){ homeAnswerClear(); ap.run(); };
       } else if(fc.name==='navigate_home'){
         reply({ok:true});
-        finalAction=function(){ homeAnswerClear(); try{ goHomeByVoice(); }catch(e){} };
+        var _ghT=!!args.general_road;
+        finalAction=function(){ homeAnswerClear(); try{ goHomeNav({general:_ghT}); }catch(e){} };
+      } else if(fc.name==='change_route_type'){
+        var ctT=routeChangeType(!!args.general_road);
+        if(!ctT.ok){ reply({ok:false, error:ctT.error}); }
+        else { reply({ok:true}); finalAction=function(){ homeAnswerClear(); ctT.run(); }; }
       } else {
         reply({ok:false, error:'未対応の操作です'});
       }
@@ -5873,13 +5933,13 @@ function addWaypointToNav(placeName, geoData){
   var s = loadSt();
   var avoidHighways=false;
   var dsvc = new google.maps.DirectionsService();
-  dsvc.route({
+  dsvc.route(routeViaInject({
     origin: new google.maps.LatLng(origin.lat, origin.lng),
     destination: new google.maps.LatLng(geoData.lat, geoData.lng),
     travelMode: google.maps.TravelMode.DRIVING,
     avoidHighways: avoidHighways,
     region: 'jp', language: 'ja'
-  }, function(result, status){
+  }, geoData, origin), function(result, status){ // ★一般道路の指定は寄り道ルートにも効かせる
     document.getElementById('reroute-overlay').classList.remove('on');
     if(status === google.maps.DirectionsStatus.OK){
       var dr = new google.maps.DirectionsRenderer({
@@ -6086,7 +6146,9 @@ function navStartMsg(destGeo){
   var msg=getRouteTypeMsg();
   try{
     var home=(STATE.currentDest==='自宅'), vm=routeViaStartMsg(destGeo), rest=msg.replace('ルート案内を開始します。','');
+    var gen=!!(STATE.routePref&&STATE.routePref.general);
     if(vm) msg=vm+(home?'自宅まで案内します。':'案内します。')+rest;
+    else if(gen) msg='一般道路で'+(home?'自宅まで':'')+'案内します。'+rest; // ★「一般道路で（自宅まで）案内します。」
     else if(home) msg='自宅まで案内します。'+rest;
   }catch(e){}
   return msg;
@@ -6248,6 +6310,7 @@ function goHomeNav(opts){
   try{ if(typeof LIVE!=='undefined' && LIVE.active) liveStop('action'); }catch(e){}
   try{ if(typeof CHAT!=='undefined' && CHAT.active) chatStop(false); }catch(e){}
   if(!opts.keepVia) STATE.routeVia=null;
+  if(!opts.keepPref) setRoutePref(!!opts.general); // 一般道路で帰る指定
   var go=function(geo){
     var _app=document.getElementById('app');
     var onHome=!!(_app && _app.style.display!=='none');
@@ -6284,8 +6347,9 @@ function routeViaRoadFromText(text){
 
 // 帰宅コマンド（AIを通さない経路）: 道路の指定があればその道路経由で自宅へ
 function goHomeFromText(text){
-  var road=routeViaRoadFromText(text);
-  if(!road){ goHomeNav(); return; }
+  var gen=routePrefFromText(text);
+  var road=gen?'':routeViaRoadFromText(text); // 「一般道路で」は道路名ではなくルートの種類
+  if(!road){ goHomeNav({general:gen}); return; }
   var addr=loadSt().homeAddr||'';
   if(!addr){ goHomeNav(); return; }
   _chatGeocodeFallback(addr, function(r){
@@ -7496,7 +7560,7 @@ function triggerReroute(currentMinDist){
             origin:{location:{latLng:{latitude:STATE.lastLat,longitude:STATE.lastLng},heading:hdi}},
             destination:{location:{latLng:{latitude:STATE.currentDestGeo.lat,longitude:STATE.currentDestGeo.lng}}},
             travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',polylineQuality:'HIGH_QUALITY',
-            routeModifiers:{avoidHighways:!!avoidHighways},languageCode:'ja',regionCode:'JP',
+            routeModifiers:(STATE.routePref&&STATE.routePref.general)?{avoidHighways:true,avoidTolls:true}:{avoidHighways:!!avoidHighways},languageCode:'ja',regionCode:'JP',
             intermediates:routeViaRemain(STATE.currentDestGeo,{lat:STATE.lastLat,lng:STATE.lastLng},{reroute:true,heading:hdi,speed:STATE._drSpeed||0}).map(function(p){return {via:true,location:{latLng:{latitude:p.lat,longitude:p.lng}}};})})
         }).then(function(r){
           if(r.status===403||r.status===401){STATE._headProbeOff=true;_navLog('headprobe-off',{s:r.status});}
@@ -8571,7 +8635,7 @@ function onSubmit(){
   unlockAudio();var v=document.getElementById('dest-input').value.trim();if(!v)return;
   // ★Geminiキーがあれば文字で会話（候補を確認して「はい」で決定）。無ければ従来どおり直接検索
   // ★「家に帰りたい」等: 道路の指定が無ければAIを通さず直接自宅へ（道路の指定があればAIが経由ルートを確認）
-  if(isGoHomeCommand(v) && !(txtEnabled() && routeViaRoadFromText(v))){ document.getElementById('dest-input').value=''; try{homeAnswerClear();}catch(e){} goHomeFromText(v); return; }
+  if(isGoHomeCommand(v) && !(txtEnabled() && !routePrefFromText(v) && routeViaRoadFromText(v))){ document.getElementById('dest-input').value=''; try{homeAnswerClear();}catch(e){} goHomeFromText(v); return; }
   if(txtEnabled()){ txtSubmit(v); return; }
   geocodeAndNavigate(v);
 }
@@ -11489,7 +11553,7 @@ function exitNav(){
   STATE.geminiFlowState=null;STATE.geminiFlowData=null;STATE.navMicListening=false;
   STATE._firstGuideSpoken=false; // ★ 次のナビ開始で再び注意書きを発話できるよう戻す
   STATE._waypointMainDest=null;STATE._waypointMainDestName=null;STATE._resumeMainPending=null; // ★経由地状態もリセット
-  STATE.routeVia=null;ROUTE_VIA_PLAN=null; // ★道路経由ルートもリセット
+  STATE.routeVia=null;ROUTE_VIA_PLAN=null;STATE.routePref=null; // ★道路経由ルート・一般道路の指定もリセット
   STATE._beginPendingAt=0; // ★二重開始防止の待ちも解除
   try{ if(typeof LIVE!=='undefined' && LIVE.active) liveStop('exit'); }catch(_lvx){} // ★Live API: ナビ終了で会話も切断
   STATE._phase3=false; // ★フェーズ3: ナビ終了でラッチ解除
