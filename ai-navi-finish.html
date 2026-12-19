@@ -56,7 +56,17 @@ html,body{
 #here-btn-lbl{font-size:10px;color:rgba(0,200,255,0.9);letter-spacing:0.08em;font-family:'Orbitron',sans-serif;}
 #input-box{flex:1;min-width:0;display:flex;align-items:center;background:rgba(255,255,255,0.055);border:1px solid rgba(0,200,255,0.3);border-radius:14px;padding:11px 13px;gap:9px;box-shadow:0 0 18px rgba(0,150,255,0.12),inset 0 1px 0 rgba(255,255,255,0.04);transition:border-color 0.3s,box-shadow 0.3s;}
 #input-box:focus-within{border-color:rgba(0,200,255,0.65);box-shadow:0 0 28px rgba(0,150,255,0.28),inset 0 1px 0 rgba(255,255,255,0.07);}
-#dest-input{flex:1;background:transparent;border:none;outline:none;font-size:16px;color:#fff;font-family:'Share Tech Mono',monospace;letter-spacing:0.05em;min-width:0;}
+#dest-input{flex:1;width:100%;background:transparent;border:none;outline:none;font-size:16px;color:#fff;font-family:'Share Tech Mono',monospace;letter-spacing:0.05em;min-width:0;resize:none;line-height:1.35;height:2.7em;padding:0;margin:0;overflow-y:auto;display:block;}
+/* ★入力窓の会話表示: 2行の入力欄＋AIの返事(2行まで折り返し)＋「はい」ボタン */
+#dest-wrap{flex:1;min-width:0;position:relative;}
+#ai-answer{display:none;position:absolute;inset:0;cursor:text;touch-action:manipulation;}
+#input-box.answer #ai-answer{display:block;}
+#input-box.answer #dest-input{visibility:hidden;}
+#ai-answer-txt{font-size:15px;line-height:1.35;max-height:2.7em;color:rgba(160,230,255,0.95);font-family:'Share Tech Mono',monospace;letter-spacing:0.02em;overflow:hidden;word-break:break-all;}
+#ai-answer-txt.dim{color:rgba(255,255,255,0.45);}
+#yes-btn{display:none;flex:1;min-height:56px;border-radius:14px;background:rgba(0,200,120,0.25);border:1.5px solid rgba(0,230,140,0.7);color:#fff;font-size:22px;font-weight:700;letter-spacing:0.2em;cursor:pointer;touch-action:manipulation;box-shadow:0 0 18px rgba(0,230,140,0.18);}
+#yes-btn.show{display:block;}
+#yes-btn:active{transform:scale(0.92);background:rgba(0,200,120,0.45);}
 #dest-input::placeholder{color:rgba(255,255,255,0.28);}
 #send-btn{width:40px;height:40px;border-radius:50%;background:rgba(0,180,255,0.2);border:1.5px solid rgba(0,200,255,0.55);display:none;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;transition:all 0.2s;touch-action:manipulation;}
 #send-btn.show{display:flex;}
@@ -451,8 +461,11 @@ body:not(.nav-mode) #x-sign{display:none !important;}
         <div id="here-btn-lbl">現在地</div>
       </button>
       <div id="input-box">
-        <input id="dest-input" type="text" placeholder="目的地を入力..." autocomplete="off"
-          oninput="onInput()" onkeydown="onKey(event)">
+        <div id="dest-wrap">
+          <textarea id="dest-input" rows="2" placeholder="目的地を入力..." autocomplete="off" autocorrect="off" spellcheck="false"
+            oninput="onInput()" onkeydown="onKey(event)" onfocus="onDestFocus()"></textarea>
+          <div id="ai-answer" onpointerdown="onAnswerPress()" onclick="onAnswerTap()"><div id="ai-answer-txt"></div></div>
+        </div>
         <button id="send-btn" onclick="onSubmit()">
           <svg viewBox="0 0 24 24" fill="none" stroke="rgba(0,200,255,0.9)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>
@@ -471,6 +484,7 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <button id="walk-btn" onclick="onWalkBtn()">
         <div id="walk-btn-lbl">徒歩<br>モード</div>
       </button>
+      <button id="yes-btn" onclick="onYesBtn()">はい</button>
     </div>
   </div>
 </div>
@@ -4360,9 +4374,9 @@ function liveMicButton(isNav){
 
 function liveUiOn(){
   var b=document.getElementById(LIVE.isNav?'nav-mic-btn':'mic-btn'); if(b)b.classList.add('listening');
-  if(!LIVE.isNav){
-    var v=document.getElementById('voice-overlay'); if(v)v.classList.add('on');
-    var t=document.getElementById('voice-txt'); if(t)t.textContent=LIVE.ready?'LIVE TALK':'CONNECTING...';
+  // ★ホーム画面は全画面表示をやめ、入力窓の中にAIの返事を出す（窓をタップすれば文字で答えられる）
+  if(!LIVE.isNav && !LIVE._outText){
+    homeAnswer(LIVE.ready?'お話しください（文字で答える時はここをタップ）':'接続中…', false, true);
   }
 }
 function liveUiOff(){
@@ -4377,6 +4391,8 @@ function liveStart(isNav){
   var cfg=liveSettings();
   var seq=++LIVE.sessionSeq;
   LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
+  LIVE.transcript=[]; LIVE._outText=''; LIVE._homeTapShown=false;
+  if(!isNav){ TXT.history=[]; TXT.seq++; TXT.busy=false; } // 文字の会話は新しい音声会話で仕切り直す
   LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
   LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
   liveUiOn();
@@ -4472,6 +4488,7 @@ function liveFail(why, reason){
   if(reason) console.warn('Live API:', why, reason);
   liveCleanup();
   LIVE.active=false; liveUiOff();
+  if(!isNav){ try{ homeAnswerClear(); }catch(e){} }
   if(why==='mic'){ showAiBubble('マイクを使用できません。ブラウザの設定を確認してください。'); speakTTSOnly('マイクを使用できません。'); return; }
   showAiBubble('リアルタイム会話に接続できませんでした。通常の会話に切り替えます。'+(reason?('（'+String(reason).slice(0,80)+'）'):''));
   if(typeof chatGreetAndStart==='function' && (STATE.geminiApiKey||loadSt().geminiKey)){
@@ -4487,16 +4504,22 @@ function liveStop(why, detail){
   liveCleanup();
   LIVE.active=false; LIVE.ready=false; LIVE.ending=false;
   liveUiOff();
-  if(why==='idle'){ try{chatBeep();}catch(e){} showAiBubble('無音が続いたため会話を終了しました'); }
-  else if(why==='closed'){ showAiBubble('会話が切断されました'+(detail?('（'+detail+'）'):'')); }
-  else if(why==='max'){ showAiBubble('会話の上限時間に達したため終了しました'); }
+  var _msg='';
+  if(why==='idle'){ try{chatBeep();}catch(e){} _msg='無音が続いたため会話を終了しました'; }
+  else if(why==='closed'){ _msg='会話が切断されました'+(detail?('（'+detail+'）'):''); }
+  else if(why==='max'){ _msg='会話の上限時間に達したため終了しました'; }
+  if(!LIVE.isNav){
+    // ホーム画面: 終了理由は入力窓に。ユーザーが止めた時は窓を入力状態に戻す（文字への切替・実行時はそのまま）
+    if(_msg) homeAnswer(_msg, false, true);
+    else if(why==='user') homeAnswerClear();
+  } else if(_msg){ showAiBubble(_msg); }
 }
 
 function liveCleanup(){
   if(LIVE.idleTimer){ clearInterval(LIVE.idleTimer); LIVE.idleTimer=null; }
   if(LIVE.greetTimer){ clearTimeout(LIVE.greetTimer); LIVE.greetTimer=null; }
   if(LIVE._tapHook){ document.removeEventListener('touchend', LIVE._tapHook, true); document.removeEventListener('click', LIVE._tapHook, true); LIVE._tapHook=null; }
-  LIVE._navTapShown=false;
+  LIVE._navTapShown=false; LIVE._homeTapShown=false;
   try{ var _dd=document.getElementById('live-diag'); if(_dd) _dd.textContent=''; }catch(e){}
   if(LIVE.connTimer){ clearTimeout(LIVE.connTimer); LIVE.connTimer=null; }
   if(LIVE.navSpeakTimer){ clearTimeout(LIVE.navSpeakTimer); LIVE.navSpeakTimer=null; }
@@ -4529,7 +4552,8 @@ function liveOnMessage(txt){
   if(sc.outputTranscription && sc.outputTranscription.text){
     LIVE.lastActivity=Date.now();
     LIVE._outText=((LIVE._outText||'')+sc.outputTranscription.text).slice(-160);
-    showAiBubbleOnly(LIVE._outText);
+    if(LIVE.isNav) showAiBubbleOnly(LIVE._outText);
+    else homeAnswer(LIVE._outText, false); // ★ホーム画面は入力窓に2行で表示
   }
   if(sc.modelTurn && sc.modelTurn.parts){
     for(var i=0;i<sc.modelTurn.parts.length;i++){
@@ -4541,7 +4565,15 @@ function liveOnMessage(txt){
       }
     }
   }
-  if(sc.turnComplete){ LIVE._outText=''; LIVE.userText=''; }
+  if(sc.turnComplete){
+    // ★会話の記録（文字入力に切り替えた時に引き継ぐ）
+    if(LIVE.userText) LIVE.transcript.push({r:'user', t:LIVE.userText});
+    if(LIVE._outText) LIVE.transcript.push({r:'model', t:LIVE._outText});
+    if(LIVE.transcript.length>20) LIVE.transcript=LIVE.transcript.slice(-20);
+    // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
+    if(!LIVE.isNav && LIVE._outText) homeAnswer(LIVE._outText, _txtIsQuestion(LIVE._outText));
+    LIVE._outText=''; LIVE.userText='';
+  }
   liveDiag();
 }
 
@@ -4600,6 +4632,7 @@ function liveDiag(){
   if(d) d.textContent=line;
   var t=document.getElementById('voice-txt');
   if(t && LIVE.ready && !LIVE.isNav) t.textContent=(st!=='running')?'画面をタップして音声をオン':'LIVE TALK';
+  if(!LIVE.isNav && LIVE.ready && st!=='running' && !LIVE._homeTapShown){ LIVE._homeTapShown=true; homeAnswer('地球儀をタップすると音声がオンになります', false, true); }
   if(LIVE.isNav && st!=='running' && LIVE.ready && !LIVE._navTapShown){ LIVE._navTapShown=true; showAiBubbleOnly('画面をタップして音声をオンにしてください'); }
 }
 
@@ -4769,7 +4802,7 @@ function liveContextText(){
 }
 
 function liveHandleToolCalls(calls){
-  var responses=[], pendingAsync=0, finalAction=null;
+  var responses=[], pendingAsync=1, finalAction=null; // ★1で開始（同期コールバックでも done を二重に呼ばない）
   var done=function(){
     if(!LIVE.active) return;
     if(responses.length && LIVE.ws && LIVE.ws.readyState===1){
@@ -4829,7 +4862,7 @@ function liveHandleToolCalls(calls){
         reply({ok:false, error:'未対応の操作です'});
     }
   });
-  if(pendingAsync===0) done();
+  if(--pendingAsync===0) done();
 }
 
 function liveFindCand(id){
@@ -4965,6 +4998,163 @@ function liveExecutePlace(c, isWaypoint){
     return;
   }
   chatExecuteDest(c, false);
+}
+
+// ============================================================
+// ★入力窓の会話（文字）: 目的地を文字で伝えると AI が候補を確認し「はい」で決定する。
+//   マイク会話中に窓をタップすると録音を即中止し、それまでの会話を引き継いで文字で続ける。
+// ============================================================
+var TXT={history:[], busy:false, seq:0, lastAt:0};
+var TXT_TOOL_NAMES=['search_places','set_destination','navigate_home'];
+var TXT_MAX_STEPS=4;          // 1回の入力で関数呼び出しを繰り返す上限
+var TXT_RESET_MS=5*60*1000;   // これ以上間が空いたら文字の会話を仕切り直す
+
+function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
+function _txtIsQuestion(t){ return /[？?]\s*[」』）)]?\s*$/.test(String(t||'')); }
+
+// 入力窓にAIの返事を表示（ask=true で「はい」ボタン、dim=true は状態表示の薄い文字）
+function homeAnswer(text, ask, dim){
+  var box=document.getElementById('input-box'), tx=document.getElementById('ai-answer-txt');
+  if(!box||!tx) return;
+  tx.textContent=text||''; tx.classList.toggle('dim', !!dim);
+  box.classList.add('answer');
+  // 2行に収まるまで文字を小さくする（15px→11px）。それでも溢れる分は隠れる
+  try{ for(var fs=15; fs>=11; fs--){ tx.style.fontSize=fs+'px'; if(tx.scrollHeight<=Math.ceil(fs*1.35*2)+1) break; } tx.scrollTop=tx.scrollHeight; }catch(e){} // それでも溢れたら末尾（質問の部分）を見せる
+  var y=document.getElementById('yes-btn'); if(y) y.classList.toggle('show', !!ask);
+  var sb=document.getElementById('send-btn'); if(sb) sb.classList.remove('show');
+}
+function homeAnswerClear(){
+  var box=document.getElementById('input-box'); if(box) box.classList.remove('answer');
+  var y=document.getElementById('yes-btn'); if(y) y.classList.remove('show');
+  try{ onInput(); }catch(e){}
+}
+
+// 窓を押した瞬間: マイク会話中なら録音を即中止して文字へ切り替え
+function onAnswerPress(){ if(LIVE.active && !LIVE.isNav) liveHandoverToText(); }
+// 窓をタップ: 入力状態に戻してキーボードを出す（会話の流れは保持）
+function onAnswerTap(){
+  if(LIVE.active && !LIVE.isNav) liveHandoverToText();
+  homeAnswerClear();
+  var di=document.getElementById('dest-input');
+  if(di){ di.value=''; try{ di.focus(); }catch(e){} }
+  try{ onInput(); }catch(e){}
+}
+// 入力欄にフォーカスが入った時も録音は止める
+function onDestFocus(){ if(LIVE.active && !LIVE.isNav) liveHandoverToText(); }
+
+// 「はい」ボタン
+function onYesBtn(){
+  var y=document.getElementById('yes-btn'); if(y) y.classList.remove('show');
+  if(LIVE.active && !LIVE.isNav){
+    // マイク会話中: 声の代わりに「はい」を送る
+    try{ LIVE.ws.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:'はい'}]}], turnComplete:true}})); }catch(e){}
+    LIVE.lastActivity=Date.now();
+    LIVE.transcript.push({r:'user', t:'はい'});
+    return;
+  }
+  txtSubmit('はい');
+}
+
+// マイク会話 → 文字の会話へ引き継ぐ（録音を即中止）
+function liveHandoverToText(){
+  if(!LIVE.active) return;
+  var tr=(LIVE.transcript||[]).slice();
+  if(LIVE.userText) tr.push({r:'user', t:LIVE.userText});
+  if(LIVE._outText) tr.push({r:'model', t:LIVE._outText});
+  liveStop('text');
+  var h=[];
+  tr.forEach(function(x){
+    var role=x.r==='model'?'model':'user';
+    if(h.length && h[h.length-1].role===role){ h[h.length-1].parts[0].text+='\n'+x.t; }
+    else h.push({role:role, parts:[{text:x.t}]});
+  });
+  if(h.length && h[0].role!=='user') h.unshift({role:'user', parts:[{text:'（音声で会話を始めました）'}]});
+  TXT.history=h; TXT.lastAt=Date.now(); TXT.seq++; TXT.busy=false;
+  try{_navLog('txt-handover',{n:h.length, c:LIVE.cands.length});}catch(e){}
+}
+
+function txtSystemPrompt(){
+  var cands=(LIVE.cands||[]).map(function(c){ return c.id+'. '+c.name+(c.city?('（'+c.city+'）'):'')+(typeof c.distM==='number'?(' '+(Math.round(c.distM/100)/10)+'km'):''); }).join(' / ');
+  return 'あなたはカーナビアプリの目的地入力アシスタントです。ユーザーは入力窓に文字で答えます。必ず日本語で答えてください。\n'
+   +'返事の形: 入力窓に2行までしか表示できないので、1回の返事は30文字以内にする。前置きや箇条書きはしない。\n'
+   +'規則:\n'
+   +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索し、候補を1件だけ「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
+   +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
+   +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
+   +'4. 家・自宅に帰りたい時は navigate_home。\n'
+   +'5. 音声の会話から引き継いだ場合は、その流れを踏まえて続ける。\n\n'
+   +'現在の状況:\n'+liveContextText()
+   +(cands?('\n直前の検索候補(candidate_id): '+cands):'');
+}
+
+function txtSubmit(text){
+  var key=STATE.geminiApiKey||loadSt().geminiKey||''; if(!key){ geocodeAndNavigate(text); return; }
+  if(Date.now()-TXT.lastAt>TXT_RESET_MS) TXT.history=[];
+  TXT.lastAt=Date.now();
+  var di=document.getElementById('dest-input'); if(di){ di.value=''; try{ di.blur(); }catch(e){} }
+  TXT.history.push({role:'user', parts:[{text:text}]});
+  TXT.busy=true;
+  homeAnswer('確認しています…', false, true);
+  txtStep(++TXT.seq, 0);
+}
+
+function txtStep(seq, depth){
+  var key=STATE.geminiApiKey||loadSt().geminiKey||'';
+  var tools=[{functionDeclarations:LIVE_TOOLS.filter(function(t){ return TXT_TOOL_NAMES.indexOf(t.name)>=0; })}];
+  fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key='+key,{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({systemInstruction:{parts:[{text:txtSystemPrompt()}]}, contents:TXT.history.slice(-16), tools:tools, generationConfig:{temperature:0.3}})
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(d){
+    if(seq!==TXT.seq) return;
+    var content=d&&d.candidates&&d.candidates[0]&&d.candidates[0].content;
+    var parts=(content&&content.parts)||[];
+    var calls=[], text='';
+    parts.forEach(function(p){ if(p.functionCall) calls.push(p.functionCall); else if(p.text && !p.thought) text+=p.text; });
+    if(!calls.length){
+      TXT.busy=false;
+      if(!text){ homeAnswer((d&&d.error)?('エラー: '+String(d.error.message||'').slice(0,40)):'うまく答えられませんでした。もう一度入力してください。', false, true); return; }
+      TXT.history.push({role:'model', parts:[{text:text}]});
+      homeAnswer(text.trim(), _txtIsQuestion(text.trim()));
+      return;
+    }
+    // 関数呼び出し: モデルの返答はそのまま履歴に残す（思考の署名を保つため）
+    TXT.history.push({role:'model', parts:parts});
+    var responses=[], pending=1, finalAction=null; // ★1で開始（コールバックが同期で返っても finish を二重に呼ばない）
+    var finish=function(){
+      if(seq!==TXT.seq) return;
+      TXT.history.push({role:'user', parts:responses.map(function(r){ return {functionResponse:r}; })});
+      if(finalAction){ TXT.busy=false; var fa=finalAction; finalAction=null; TXT.history=[]; fa(); return; }
+      if(depth+1>=TXT_MAX_STEPS){ TXT.busy=false; homeAnswer('うまく見つけられませんでした。もう少し詳しく入力してください。', false, true); return; }
+      txtStep(seq, depth+1);
+    };
+    calls.forEach(function(fc){
+      var args=fc.args||{};
+      var reply=function(o){ responses.push({name:fc.name, response:o}); };
+      if(fc.name==='search_places'){
+        pending++;
+        homeAnswer('「'+String(args.query||'').slice(0,20)+'」を探しています…', false, true);
+        liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ reply(res); if(--pending===0) finish(); });
+      } else if(fc.name==='set_destination'){
+        var c=liveFindCand(args.candidate_id);
+        if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
+        reply({ok:true});
+        finalAction=function(){ homeAnswerClear(); liveExecutePlace(c, false); };
+      } else if(fc.name==='navigate_home'){
+        reply({ok:true});
+        finalAction=function(){ homeAnswerClear(); try{ goHomeByVoice(); }catch(e){} };
+      } else {
+        reply({ok:false, error:'未対応の操作です'});
+      }
+    });
+    if(--pending===0) finish();
+  })
+  .catch(function(){
+    if(seq!==TXT.seq) return;
+    TXT.busy=false;
+    homeAnswer('通信エラーです。もう一度入力してください。', false, true);
+  });
 }
 
 // ============================================================
@@ -7971,8 +8161,13 @@ function buildCloudSVGs(){
 function seededRand(seed){var s=seed||42;return function(){s=(s*1664525+1013904223)&0xffffffff;return(s>>>0)/0xffffffff;};}
 
 function onInput(){document.getElementById('send-btn').classList.toggle('show',document.getElementById('dest-input').value.trim().length>0);}
-function onKey(e){if(e.key==='Enter')onSubmit();}
-function onSubmit(){unlockAudio();var v=document.getElementById('dest-input').value.trim();if(v)geocodeAndNavigate(v);}
+function onKey(e){if(e.key==='Enter'){if(e.isComposing||e.keyCode===229)return;e.preventDefault();onSubmit();}} // ★2行入力欄: Enterは改行せず送信（日本語変換中のEnterは除く）
+function onSubmit(){
+  unlockAudio();var v=document.getElementById('dest-input').value.trim();if(!v)return;
+  // ★Geminiキーがあれば文字で会話（候補を確認して「はい」で決定）。無ければ従来どおり直接検索
+  if(txtEnabled()){ txtSubmit(v); return; }
+  geocodeAndNavigate(v);
+}
 
 function loadMapsApi(callback){
   var key=STATE.mapsApiKey;if(!key){var s=loadSt();if(s.mapsKey)key=s.mapsKey;}
@@ -10916,6 +11111,7 @@ function exitNav(){
   var gw=document.getElementById('globe-wrap');gw.style.transition='none';gw.style.transform='scale(1)';
   document.getElementById('input-area').style.cssText='opacity:1;pointer-events:all;';document.getElementById('title-wrap').style.cssText='opacity:1;';
   document.getElementById('dest-input').value='';document.getElementById('send-btn').classList.remove('show');
+  try{ homeAnswerClear(); TXT.history=[]; TXT.seq++; TXT.busy=false; }catch(_hac){} // ★入力窓の会話表示も初期状態に戻す
   setStatus('ENTER DESTINATION');
   STATE._routeGen=(STATE._routeGen||0)+1; // ★⑨ ナビ終了で予約済みの遅延発話を全て無効化
   globe.startSpin();
