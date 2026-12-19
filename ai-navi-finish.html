@@ -4567,13 +4567,19 @@ function liveOnMessage(txt){
     }
   }
   if(sc.turnComplete){
+    // ★経由ルートの確認に声で「はい」と答えたのに、AIが案内を始めない（同じ確認を繰り返す・言うだけ）時はアプリで開始する
+    try{ if(liveAgreedToViaPlan(LIVE.userText)){ var _ap=routeViaApply(); if(_ap.ok){ _navLog('live-yes',{how:'via-voice'}); homeAnswerClear(); _ap.run(); return; } } }catch(e){}
     // ★会話の記録（文字入力に切り替えた時に引き継ぐ）
     if(LIVE.userText) LIVE.transcript.push({r:'user', t:LIVE.userText});
     if(LIVE._outText) LIVE.transcript.push({r:'model', t:LIVE._outText});
     try{_navLog('live-turn',{u:String(LIVE.userText||'').slice(0,30), echo:(LIVE.userText&&liveIsEcho(LIVE.userText))?1:0, a:String(LIVE._outText||'').slice(0,30), g:LIVE.dg.gated||0, b:LIVE.dg.barge||0});}catch(e){} // ★何を聞いて何と答えたか（勝手に話す不具合の切り分け用）
     if(LIVE.transcript.length>20) LIVE.transcript=LIVE.transcript.slice(-20);
     // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
-    if(!LIVE.isNav && LIVE._outText) homeAnswer(LIVE._outText, liveIsConfirmAsk(LIVE._outText));
+    if(!LIVE.isNav && LIVE._outText){
+      var _ask=liveIsConfirmAsk(LIVE._outText);
+      // ★確認の時は、AIの声の文字起こし（「ノーリツ」が「能率」になる等）ではなく、検索で得た正式名称で表示する
+      homeAnswer(_ask?(liveConfirmText(LIVE._outText)||LIVE._outText):LIVE._outText, _ask);
+    }
     LIVE._outText=''; LIVE.userText='';
   }
   liveDiag();
@@ -4795,6 +4801,7 @@ var LIVE_TOOLS=[
    parameters:{type:'object', properties:{
      road:{type:'string', description:'通りたい道路名。例:「京奈和自動車道」「阪和自動車道」「国道24号」'},
      candidate_id:{type:'integer', description:'行き先にする search_places の候補id（今の目的地のままなら省略）'},
+     destination:{type:'string', description:'まだ search_places していない時の行き先の名前（例:「ノーリツプレシジョン」）。アプリが検索して1件目を行き先にする'},
      to_home:{type:'boolean', description:'行き先が自宅なら true'},
      via_points:{type:'array', items:{type:'string'}, description:'分かれば、その道路の乗る所と降りる所のIC/JCT名（出発地寄り→目的地寄りの順）。例:["岩出根来IC","城陽IC"]。分からなければ省略'}
    }, required:['road']}},
@@ -4823,7 +4830,7 @@ function liveSystemPrompt(){
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
    +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
-   +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先が未決なら先に search_places で行き先の同意を得てから（同じ発言に行き先があれば検索して候補を確かめてから）、plan_route_via を呼ぶ。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
+   +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の destination（正式名称）と地域も伝える。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
    +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
    +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
    +'4b. search_places で見つからない会社名・施設名は、Google 検索で正式名称や所在地の住所を調べ、その正式名称か住所で search_places をもう一度呼ぶ。それでも無ければ、もう少し詳しく（地名など）教えてほしいと頼む。\n'
@@ -4865,6 +4872,7 @@ function liveHandleToolCalls(calls){
     if(responses.length && LIVE.ws && LIVE.ws.readyState===1){
       try{ LIVE.ws.send(JSON.stringify({toolResponse:{functionResponses:responses}})); }catch(e){}
     }
+    try{ responses.forEach(function(r){ var o=r.response||{}; _navLog('live-fc-res',{n:r.name, ok:o.ok===false?0:1, e:o.error?String(o.error).slice(0,40):'', c:(typeof o.count==='number')?o.count:undefined, u:(o.uses_road===undefined)?undefined:(o.uses_road?1:0)}); }); }catch(e){} // ★ツールの結果（失敗の切り分け用）
     if(finalAction){ var fa=finalAction; finalAction=null; fa(); }
   };
   calls.forEach(function(fc){
@@ -5261,8 +5269,9 @@ function routeViaPlan(dest, road, viaNames, cb){
           return;
         }
         var vl=route.legs[0];
-        ROUTE_VIA_PLAN={dest:{lat:dest.lat, lng:dest.lng, name:dest.name}, cand:dest.cand||null, road:road, kw:kw, points:pr.points, at:Date.now()};
-        var o={ok:true, uses_road:true, road:road, destination:dest.name,
+        ROUTE_VIA_PLAN={dest:{lat:dest.lat, lng:dest.lng, name:dest.name, area:dest.area||(dest.cand&&dest.cand.city)||''}, cand:dest.cand||null, road:road, kw:kw, points:pr.points, at:Date.now(),
+                        viaMin:Math.round(route.legs[0].duration.value/60), normalMin:normal.min};
+        var o={ok:true, uses_road:true, road:road, destination:dest.name, destination_area:dest.area||(dest.cand&&dest.cand.city)||'',
                via_km:Math.round(vl.distance.value/100)/10, via_min:Math.round(vl.duration.value/60),
                normal_km:normal.km, normal_min:normal.min, road_section_km:Math.round(pr.km)};
         var diff=o.via_min-normal.min;
@@ -5347,6 +5356,16 @@ function routeViaResolveDest(args, cb){
     if(!c){ cb(null,'その候補はありません。先に search_places で行き先を検索してください'); return; }
     cb({lat:c.lat, lng:c.lng, name:c.name, cand:c}); return;
   }
+  if(args.destination && String(args.destination).trim()){
+    // ★行き先の名前だけ来た時はアプリで検索して1件目を使う（AIが search_places を飛ばすと経由ルートが作れず、
+    //   「はい」ボタンも出ないまま確認を繰り返していた）
+    liveSearchPlaces(String(args.destination).trim(), false, function(res){
+      var c=(LIVE.cands||[])[0];
+      if(!res || !res.ok || !c){ cb(null,'「'+args.destination+'」が見つかりません。Google検索で正式名称や住所を調べて destination に入れて呼び直すか、ユーザーに聞いてください'); return; }
+      cb({lat:c.lat, lng:c.lng, name:c.name, area:c.city||'', cand:c});
+    });
+    return;
+  }
   if(args.to_home){
     var addr=loadSt().homeAddr||'';
     if(!addr){ cb(null,'自宅が登録されていません'); return; }
@@ -5360,7 +5379,7 @@ function routeViaResolveDest(args, cb){
   if(STATE._resumeMainPending){ g=STATE._resumeMainPending.geo; n=STATE._resumeMainPending.name; }
   else if(STATE._waypointMainDest){ g=STATE._waypointMainDest; n=STATE._waypointMainDestName; }
   else if(STATE.navStarted||STATE.navActive||STATE.navPaused){ g=STATE.currentDestGeo||STATE.currentGeoData; n=STATE.currentDest; }
-  if(!g){ cb(null,'行き先が決まっていません。先に search_places で行き先を検索し、その candidate_id を指定してください'); return; }
+  if(!g){ cb(null,'行き先が決まっていません。destination に行き先の名前を入れて呼び直してください'); return; }
   cb({lat:g.lat, lng:g.lng, name:n||'目的地', cand:null});
 }
 
@@ -5575,8 +5594,46 @@ function onYesBtn(){
   txtSubmit('はい');
 }
 
+// 確認の表示文を、検索結果・経由ルート案から作る（決めた内容は「はい」ボタン用に控える）
+function liveConfirmText(q){
+  LIVE._confirm=null;
+  var p=ROUTE_VIA_PLAN;
+  if(p && Date.now()-p.at<90*1000 && (String(q).indexOf(p.kw)>=0 || /経由|ルート/.test(q)) && !/通常|普通/.test(q)){
+    LIVE._confirm={via:true};
+    var d=p.viaMin-p.normalMin;
+    return p.dest.name+(p.dest.area?('（'+p.dest.area+'）'):'')+'\n'+p.kw+'経由 約'+p.viaMin+'分'+(d>0?('（+'+d+'分）'):'')+'でよろしいですか？';
+  }
+  var cs=LIVE.cands||[], c=null, qn=liveNorm(q);
+  cs.forEach(function(x){ if(!c && x.name && qn.indexOf(liveNorm(x.name))>=0) c=x; });
+  if(!c && cs.length===1) c=cs[0];
+  if(!c) return '';
+  LIVE._confirm={cand:c};
+  return c.name+(c.city?('（'+c.city+'）'):'')+'でよろしいですか？';
+}
+
+// 経由ルート案の確認（直前のAIの質問がその道路の話で、通常ルートを勧める質問ではない）に、ユーザーが同意したか
+function liveAgreedToViaPlan(userText){
+  var p=ROUTE_VIA_PLAN; if(!p || Date.now()-p.at>5*60*1000) return false;
+  var u=liveNorm(userText); if(!u || u.length>12) return false;
+  if(!/^(はい|うん|ええ|お願い|おねがい|それで|そうして|オッケー|ok|OK|いいよ|いいです|大丈夫|よろしく)/.test(u)) return false;
+  if(/いいえ|違う|ちがう|やめ|通常|普通/.test(u)) return false;
+  var q=String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'');
+  return q.indexOf(p.kw)>=0 && !/通常|普通/.test(q);
+}
+
 // 「はい」ボタン（マイク会話中）: AIが確認していた内容をアプリで直接実行する。実行できたら true
 function liveYesDirect(){
+  // ★表示した確認の内容をそのまま実行する（文字起こしの漢字違いで候補を取り違えない）
+  var cf=LIVE._confirm; LIVE._confirm=null;
+  if(cf && cf.via){ var ap0=routeViaApply(); if(ap0.ok){ try{_navLog('live-yes',{how:'via'});}catch(e){} homeAnswerClear(); ap0.run(); return true; } }
+  if(cf && cf.cand){
+    var rd0=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd0) rd0=routeViaRoadFromText(x.t||''); }); }catch(e){}
+    if(!(rd0 && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000)){
+      STATE.routeVia=null; setRoutePref(liveUserSaidGeneral());
+      try{_navLog('live-yes',{how:'cand', n:String(cf.cand.name).slice(0,16)});}catch(e){}
+      homeAnswerClear(); liveExecutePlace(cf.cand, false); return true;
+    }
+  }
   var q=String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'');
   // ① 経由ルート案の確認中なら、その道路経由で案内
   if(ROUTE_VIA_PLAN && Date.now()-ROUTE_VIA_PLAN.at<ROUTE_VIA_PLAN_TTL_MS && (q.indexOf(ROUTE_VIA_PLAN.kw)>=0 || /経由|通る|ルート/.test(q))){
