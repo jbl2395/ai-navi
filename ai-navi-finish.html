@@ -4787,7 +4787,7 @@ function liveSystemPrompt(){
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
    +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
-   +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先が未決なら先に search_places で行き先の同意を得てから（同じ発言に行き先があれば検索して候補を確かめてから）、plan_route_via を呼ぶ。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
+   +'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先が未決なら先に search_places で行き先の同意を得てから（同じ発言に行き先があれば検索して候補を確かめてから）、plan_route_via を呼ぶ。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n'
    +'3. 案内中に「疲れた」「トイレ」「お腹すいた」「ガソリン」など困りごとを言われたら、意図を汲んで適切な立ち寄り先のジャンルを判断し、search_places(nearby=true)で現在地から進行方向前方の近い場所を探して提案する。\n'
    +'4. 営業時間・天気・ニュース・店の評判など最新情報が必要な質問は Google 検索で調べて簡潔に答える。\n'
    +'4b. search_places で見つからない会社名・施設名は、Google 検索で正式名称や所在地の住所を調べ、その正式名称か住所で search_places をもう一度呼ぶ。それでも無ければ、もう少し詳しく（地名など）教えてほしいと頼む。\n'
@@ -5059,7 +5059,9 @@ var ROUTE_VIA_DEST_MATCH_M=300;   // 経由ルートを適用する目的地の�
 var ROUTE_VIA_PASS_M=500;         // この距離まで近づいた経由点は通過扱い
 
 function routeViaKeyword(road){
-  var s=String(road||'').replace(/[\s　]/g,'').replace(/(を経由して|を経由|経由で|経由|を通って|を通る|を使って|を使う|で)$/,'');
+  var s=String(road||'').replace(/[\s　]/g,'').replace(/[０-９]/g,function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); })
+    .replace(/(を経由して|を経由|経由で|経由|を通って|を通る|を使って|を使う|で)$/,'');
+  var m=s.match(/^(国道|県道|府道|都道|道道)(\d+)号/); if(m) return m[1]+m[2]+'号'; // 「国道42号線」→「国道42号」
   var k=s.replace(/(自動車専用道路|高速自動車国道|自動車道|高速道路|有料道路|道路|高速|バイパス|自専道|道)$/,'');
   return k.length>=2?k:s;
 }
@@ -5070,30 +5072,52 @@ function _rvPath(st){
   try{ if(st.encoded_lat_lngs&&google.maps.geometry) return google.maps.geometry.encoding.decodePath(st.encoded_lat_lngs); }catch(e){}
   return [st.start_location, st.end_location].filter(Boolean);
 }
-function _rvStepHas(st, kw){ return String(stripHtml(st.instructions||st.html_instructions||'')).indexOf(kw)>=0; }
+function _rvStepText(st){ return String(stripHtml(st.instructions||st.html_instructions||'')).replace(/[０-９]/g,function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); }); }
+function _rvStepHas(st, kw){
+  var t=_rvStepText(st);
+  if(t.indexOf(kw)>=0) return true;
+  var m=kw.match(/^国道(\d+)号$/); // 案内文では「R42」「国道42号線」と書かれることもある
+  return !!(m && new RegExp('(^|[^0-9A-Za-z])R'+m[1]+'(?![0-9])').test(t));
+}
 function _rvUsesRoad(route, kw){
   try{ var s=route.legs[0].steps; for(var i=0;i<s.length;i++){ if(_rvStepHas(s[i],kw)) return true; } }catch(e){}
   return false;
 }
 
 // ルート中の「道路名が出てくる区間」から、道路上の経由点（入口付近・出口付近・長ければ中間）を取り出す
+// ルート中の「道路名が出てくる区間」から、道路上の経由点を取り出す。
+//   区間は道路名が出るステップの連なり。途中に有料道路・高速の案内が挟まる所で区切り、一番長い区間を使う
+//   （一般道の指定なのに並行する有料道路の上に経由点を置かないため）。
+//   一般道（国道◯号など）: 並行する有料道路へ逃げないよう約5kmごと（最大8点）に置く。
+//   高速道路: 入口付近・出口付近・長ければ中間。
 function _rvPointsFromRoute(route, kw){
-  var steps=route.legs[0].steps, i1=-1, i2=-1, i, j, q;
-  for(i=0;i<steps.length;i++){ if(_rvStepHas(steps[i],kw)){ if(i1<0) i1=i; i2=i; } }
-  if(i1<0) return null;
-  var pts=[], cum=[], d=0;
-  for(j=i1;j<=i2;j++){
-    var p=_rvPath(steps[j]);
-    for(q=0;q<p.length;q++){
-      var ll=_rvLL(p[q]);
-      if(pts.length) d+=_liveDistM(pts[pts.length-1].lat,pts[pts.length-1].lng,ll.lat,ll.lng);
-      pts.push(ll); cum.push(d);
-    }
+  var steps=route.legs[0].steps, runs=[], cur=null, i, j, q;
+  for(i=0;i<steps.length;i++){
+    if(_rvStepHas(steps[i],kw)){ if(!cur){ cur={a:i,b:i}; runs.push(cur); } else cur.b=i; }
+    else if(cur && /有料|高速|自動車道|ＩＣ|IC|インター|ジャンクション|JCT/.test(_rvStepText(steps[i]))){ cur=null; }
   }
-  if(!pts.length) return null;
+  if(!runs.length) return null;
+  var best=null;
+  runs.forEach(function(r){
+    var pts=[], cum=[], d=0;
+    for(j=r.a;j<=r.b;j++){
+      var p=_rvPath(steps[j]);
+      for(q=0;q<p.length;q++){
+        var ll=_rvLL(p[q]);
+        if(pts.length) d+=_liveDistM(pts[pts.length-1].lat,pts[pts.length-1].lng,ll.lat,ll.lng);
+        pts.push(ll); cum.push(d);
+      }
+    }
+    if(pts.length && (!best || d>best.d)) best={pts:pts, cum:cum, d:d};
+  });
+  if(!best) return null;
+  var pts=best.pts, cum=best.cum, d=best.d;
   var at=function(m){ for(var k=0;k<cum.length;k++){ if(cum[k]>=m) return pts[k]; } return pts[pts.length-1]; };
   var off=Math.min(1500, d*0.15), out=[at(off)];
-  if(d>30000) out.push(at(d/2));
+  if(_rvIsGeneralRoad(kw)){
+    var span=d-2*off, n=Math.min(8, Math.max(1, Math.round(span/5000)));
+    for(var k=1;k<n;k++) out.push(at(off+span*k/n));
+  } else if(d>30000) out.push(at(d/2));
   if(d>3000) out.push(at(d-off));
   return {points:out, km:d/1000};
 }
@@ -5155,9 +5179,16 @@ function getPosRobust(cb){
 }
 
 // 経由ルート案を計算。dest={lat,lng,name, cand?}
+//   ① 通常の候補ルートにその道路を通るものがあるか
+//   ② 一般道（国道◯号など）: 有料・高速を避けた候補ルートにその道路を通るものがあるか
+//   ③ 高速道路: 道路のIC/JCTを探して入口・出口を経由点に
+//   見つかった区間から経由点を作り、経由点付き（有料・高速は避けない）で実際のルートを計算し直して確かめる。
+//   大きな遠回りになる時（通常より+20分かつ1.5倍以上）は far=true を返す（近くにその道路が無い）。
+var ROUTE_VIA_FAR_MIN=20, ROUTE_VIA_FAR_RATIO=1.5;
 function routeViaPlan(dest, road, viaNames, cb){
   var kw=routeViaKeyword(road);
   if(!kw){ cb({ok:false, error:'道路名がわかりません'}); return; }
+  var general=_rvIsGeneralRoad(kw);
   var run=function(la, ln, why){
     if(!(window.google&&google.maps&&google.maps.DirectionsService)){ cb({ok:false, error:'地図を読み込めませんでした'}); return; }
     if(!la||!ln){
@@ -5172,11 +5203,11 @@ function routeViaPlan(dest, road, viaNames, cb){
       if(st!==OK||!res||!res.routes||!res.routes.length){ cb({ok:false, error:'ルートを計算できませんでした'}); return; }
       var nl=res.routes[0].legs[0];
       var normal={km:Math.round(nl.distance.value/100)/10, min:Math.round(nl.duration.value/60)};
-      var fin=function(route, pr, isNormal){
-        try{_navLog('via-plan',{kw:kw, ok:route?1:0, n:pr?pr.points.length:0});}catch(e){}
+      var fin=function(route, pr, src){
+        try{_navLog('via-plan',{kw:kw, ok:route?1:0, src:src||'', n:pr?pr.points.length:0, nm:normal.min, vm:route?Math.round(route.legs[0].duration.value/60):-1});}catch(e){}
         if(!route){
           ROUTE_VIA_PLAN=null;
-          cb({ok:true, uses_road:false, road:road, normal_km:normal.km, normal_min:normal.min, note:'「'+kw+'」を通るルートが見つかりませんでした。通常ルートなら設定できます'});
+          cb({ok:true, uses_road:false, road:road, normal_km:normal.km, normal_min:normal.min, note:'「'+kw+'」を通るルートが見つかりませんでした（近くにありません）。通常ルートなら設定できます'});
           return;
         }
         var vl=route.legs[0];
@@ -5184,29 +5215,61 @@ function routeViaPlan(dest, road, viaNames, cb){
         var o={ok:true, uses_road:true, road:road, destination:dest.name,
                via_km:Math.round(vl.distance.value/100)/10, via_min:Math.round(vl.duration.value/60),
                normal_km:normal.km, normal_min:normal.min, road_section_km:Math.round(pr.km)};
-        o.note=isNormal?'通常のルートでもこの道路を通ります':('通常ルートとの差: '+(o.via_min-normal.min>=0?'+':'')+(o.via_min-normal.min)+'分');
+        var diff=o.via_min-normal.min;
+        o.far=(diff>ROUTE_VIA_FAR_MIN && o.via_min>normal.min*ROUTE_VIA_FAR_RATIO);
+        o.note=(src==='normal0')?'通常のルートでもこの道路を通ります':('通常ルートとの差: '+(diff>=0?'+':'')+diff+'分');
+        if(o.far) o.note+='。大きな遠回りです（この道路は近くにありません）。通常ルートを勧め、それでも通りたいか聞く';
         o.next='ユーザーに距離と時間を短く伝えて同意を得たら apply_route_plan を呼ぶ';
         cb(o);
       };
-      // ① Googleの候補にその道路を通るルートがあればそれを使う
-      for(var i=0;i<res.routes.length;i++){
-        if(_rvUsesRoad(res.routes[i],kw)){ var pr=_rvPointsFromRoute(res.routes[i],kw); if(pr){ fin(res.routes[i], pr, i===0); return; } }
-      }
-      // ② 道路のIC/JCTを探し、出発地に近い入口・目的地に近い出口を経由点にして引き直す
-      _rvFindIcs(road, kw, viaNames, origin, dest, function(ics){
-        if(!ics.length){ fin(null); return; }
-        var near=function(c){ var b=null,bd=1e12; ics.forEach(function(p){ var d=_liveDistM(c.lat,c.lng,p.lat,p.lng); if(d<bd){bd=d;b=p;} }); return b; };
-        var ent=near(origin), ext=near(dest), wps=[ent];
-        if(ext!==ent) wps.push(ext);
-        try{_navLog('via-ics',{n:ics.length, in:String(ent.name).slice(0,12), out:String(ext.name).slice(0,12)});}catch(e){}
-        dsvc.route(Object.assign(base(),{waypoints:wps.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })}), function(r2, st2){
-          if(st2===OK && r2 && r2.routes && r2.routes.length && _rvUsesRoad(r2.routes[0],kw)){
-            var pr2=_rvPointsFromRoute(r2.routes[0],kw);
-            if(pr2){ fin(r2.routes[0], pr2, false); return; }
-          }
-          fin(null);
+      // 見つけた区間から経由点を作り、経由点付き（有料・高速は避けない）で引き直して道路を通るか確かめる
+      var verify=function(pr, src, onFail){
+        dsvc.route(Object.assign(base(),{waypoints:pr.points.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })}), function(r2, st2){
+          if(st2===OK && r2 && r2.routes && r2.routes.length && _rvUsesRoad(r2.routes[0],kw)){ fin(r2.routes[0], pr, src); return; }
+          onFail();
         });
-      });
+      };
+      var fromRoutes=function(routes, src){
+        for(var i=0;i<routes.length;i++){
+          if(_rvUsesRoad(routes[i],kw)){ var pr=_rvPointsFromRoute(routes[i],kw); if(pr) return {pr:pr, src:src+i}; }
+        }
+        return null;
+      };
+      // ③ 高速道路: IC/JCTを探す
+      var tryIcs=function(){
+        if(general){ fin(null); return; }
+        _rvFindIcs(road, kw, viaNames, origin, dest, function(ics){
+          if(!ics.length){ fin(null); return; }
+          var near=function(c){ var b=null,bd=1e12; ics.forEach(function(p){ var d=_liveDistM(c.lat,c.lng,p.lat,p.lng); if(d<bd){bd=d;b=p;} }); return b; };
+          var ent=near(origin), ext=near(dest), wps=[ent];
+          if(ext!==ent) wps.push(ext);
+          try{_navLog('via-ics',{n:ics.length, in:String(ent.name).slice(0,12), out:String(ext.name).slice(0,12)});}catch(e){}
+          dsvc.route(Object.assign(base(),{waypoints:wps.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })}), function(r2, st2){
+            if(st2===OK && r2 && r2.routes && r2.routes.length && _rvUsesRoad(r2.routes[0],kw)){
+              var pr2=_rvPointsFromRoute(r2.routes[0],kw);
+              if(pr2){ fin(r2.routes[0], pr2, 'ic'); return; }
+            }
+            fin(null);
+          });
+        });
+      };
+      // ② 一般道: 有料・高速を避けた候補から探す
+      var tryGeneral=function(){
+        if(!general){ tryIcs(); return; }
+        dsvc.route(Object.assign(base(),{avoidHighways:true, avoidTolls:true, provideRouteAlternatives:true}), function(r3, st3){
+          var f=(st3===OK && r3 && r3.routes)?fromRoutes(r3.routes,'gen'):null;
+          if(!f){ fin(null); return; }
+          verify(f.pr, f.src, function(){ fin(null); });
+        });
+      };
+      // ① 通常の候補から探す
+      var f1=fromRoutes(res.routes,'normal');
+      if(f1){
+        if(!general && f1.src!=='normal0'){ fin(res.routes[+f1.src.replace('normal','')], f1.pr, f1.src); return; } // 高速: その候補をそのまま使う（従来どおり）
+        verify(f1.pr, f1.src, tryGeneral);
+        return;
+      }
+      tryGeneral();
     });
   };
   var go=function(){ getPosRobust(run); };
@@ -5461,7 +5524,7 @@ function txtSystemPrompt(){
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
    +'4. 家・自宅に帰りたい時は navigate_home（確認不要）。「京奈和道路経由で家に帰りたい」のように道路の指定があれば plan_route_via(to_home=true) を使う。\n'
    +'4c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける（候補を確かめる時に「一般道路で」と添える）。\n'
-   +'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼び、「◯◯経由 約N分（+M分）でよろしいですか？」の形で聞く。同意したら apply_route_plan。uses_road が false なら、通れないと伝え通常ルートにするか聞く。\n'
+   +'4b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、行き先の候補を確かめてから plan_route_via を呼び、「◯◯経由 約N分（+M分）でよろしいですか？」の形で聞く。同意したら apply_route_plan。far が true なら「遠回りです。通常ルートにしますか？」と聞く。uses_road が false なら、通れないと伝え通常ルートにするか聞く。\n'
    +'5. 音声の会話から引き継いだ場合は、その流れを踏まえて続ける。\n\n'
    +'現在の状況:\n'+liveContextText()
    +(cands?('\n直前の検索候補(candidate_id): '+cands):'');
