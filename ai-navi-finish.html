@@ -5224,12 +5224,35 @@ function routeViaApply(){
 }
 
 // まだ通っていない経由点（目的地が一致する時だけ）。cur=現在地/出発地
-function routeViaRemain(destGeo, cur){
+function routeViaRemain(destGeo, cur, opts){
   var rv=STATE.routeVia;
   if(!rv||!destGeo||typeof destGeo.lat!=='number') return [];
   if(_liveDistM(rv.dest.lat,rv.dest.lng,destGeo.lat,destGeo.lng)>ROUTE_VIA_DEST_MATCH_M) return [];
   try{ _rvMarkPassed(cur); }catch(e){}
+  try{ if(opts && opts.reroute) _rvDropBehind(cur, opts.heading, opts.speed); }catch(e){}
   return rv.points.filter(function(p){ return !p.passed; });
+}
+// ★リルート時: 後ろになった経由点は外す（高速道路はUターンできない。後ろの点を残すと
+//   「次のICで降りて逆向きに乗り直す」ルートになる）。
+//   ・高速走行中（約60km/h以上）: 後ろの点はすべて外す
+//   ・一般道: 後ろの点の先にまだ経由点があれば外す（次のICからその道路に乗る）。
+//            先に点が無い時だけ残す（一般道なら引き返して入口へ向かえる）
+var ROUTE_VIA_BEHIND_DEG=120, ROUTE_VIA_BEHIND_MIN_M=300, ROUTE_VIA_HWY_MPS=16;
+function _rvDropBehind(cur, heading, speed){
+  var rv=STATE.routeVia; if(!rv||!cur||!cur.lat) return;
+  if(typeof heading!=='number'||isNaN(heading)) return;      // 向きが分からない時は何もしない
+  if(!(speed>=5)) return;                                     // 停車・徐行中（向きが不確か）は何もしない
+  var fast=speed>=ROUTE_VIA_HWY_MPS, pts=rv.points, dropped=0;
+  for(var k=0;k<pts.length;k++){
+    var p=pts[k]; if(p.passed) continue;
+    var d=_liveDistM(cur.lat,cur.lng,p.lat,p.lng);
+    if(d<ROUTE_VIA_BEHIND_MIN_M) continue;
+    var diff=Math.abs(((_liveBearing(cur.lat,cur.lng,p.lat,p.lng)-heading)+540)%360-180);
+    if(diff<ROUTE_VIA_BEHIND_DEG) break;                      // 前方の点が見つかったら、それ以降はそのまま
+    var later=false; for(var m=k+1;m<pts.length;m++){ if(!pts[m].passed){ later=true; break; } }
+    if(fast||later){ p.passed=true; dropped++; } else break;
+  }
+  if(dropped){ try{_navLog('via-drop',{n:dropped, spd:Math.round(speed*3.6), fast:fast?1:0});}catch(e){} }
 }
 // 通過判定: ①近づいた点 ②今のルート上で現在地より手前にある点 ③それより前の点
 function _rvMarkPassed(cur){
@@ -5265,8 +5288,8 @@ function routeViaStartMsg(destGeo){
   return (general?'':'高速道路を通るルートです。')+road+'経由で'; // 続きは「案内します。」／「自宅まで案内します。」
 }
 // DirectionsService のリクエストに経由点を入れる（既にある waypoints の後ろに足す）
-function routeViaInject(req, destGeo, cur){
-  var r=routeViaRemain(destGeo, cur);
+function routeViaInject(req, destGeo, cur, opts){
+  var r=routeViaRemain(destGeo, cur, opts);
   if(!r.length) return req;
   var w=r.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; });
   req.waypoints=(req.waypoints||[]).concat(w).slice(0,25);
@@ -7208,7 +7231,7 @@ function triggerReroute(currentMinDist){
         var _nowA=Date.now();
         _noAlt=!!(STATE._drActive||(_nowA-(STATE._drExitAt||0))<NOALT_AFTER_DR_MS||(STATE._drSpeed||0)>=NOALT_SPEED_MPS);
       }catch(_na){_noAlt=false;}
-      var req={origin:new google.maps.LatLng(origin.lat,origin.lng),destination:new google.maps.LatLng(STATE.currentDestGeo.lat,STATE.currentDestGeo.lng),travelMode:google.maps.TravelMode.DRIVING,avoidHighways:avoidHighways,region:'jp',language:'ja',provideRouteAlternatives:!_noAlt};routeViaInject(req,STATE.currentDestGeo,origin); // ★道路経由ルート
+      var req={origin:new google.maps.LatLng(origin.lat,origin.lng),destination:new google.maps.LatLng(STATE.currentDestGeo.lat,STATE.currentDestGeo.lng),travelMode:google.maps.TravelMode.DRIVING,avoidHighways:avoidHighways,region:'jp',language:'ja',provideRouteAlternatives:!_noAlt};routeViaInject(req,STATE.currentDestGeo,origin,{reroute:true,heading:fwdHeading,speed:STATE._drSpeed||0}); // ★道路経由ルート（後ろになった点は外す）
       _navLog('reroute-req',{try:_retryCount,alt:!_noAlt,spd:Math.round((STATE._drSpeed||0)*3.6)});
       var _rqAt=Date.now(); // ★v39f: 要求→応答の実測ms。「遅かっただけ」か「ロジックが弾いた」かを切り分ける
       dsvc.route(req,function(result,status){
@@ -7448,7 +7471,7 @@ function triggerReroute(currentMinDist){
             destination:{location:{latLng:{latitude:STATE.currentDestGeo.lat,longitude:STATE.currentDestGeo.lng}}},
             travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',polylineQuality:'HIGH_QUALITY',
             routeModifiers:{avoidHighways:!!avoidHighways},languageCode:'ja',regionCode:'JP',
-            intermediates:routeViaRemain(STATE.currentDestGeo,{lat:STATE.lastLat,lng:STATE.lastLng}).map(function(p){return {via:true,location:{latLng:{latitude:p.lat,longitude:p.lng}}};})})
+            intermediates:routeViaRemain(STATE.currentDestGeo,{lat:STATE.lastLat,lng:STATE.lastLng},{reroute:true,heading:hdi,speed:STATE._drSpeed||0}).map(function(p){return {via:true,location:{latLng:{latitude:p.lat,longitude:p.lng}}};})})
         }).then(function(r){
           if(r.status===403||r.status===401){STATE._headProbeOff=true;_navLog('headprobe-off',{s:r.status});}
           return r.json();
@@ -7540,7 +7563,7 @@ function triggerReroute(currentMinDist){
                     destination:new google.maps.LatLng(STATE.currentDestGeo.lat,STATE.currentDestGeo.lng),
                     waypoints:[{location:via,stopover:false}],
                     travelMode:google.maps.TravelMode.DRIVING,avoidHighways:avoidHighways,
-                    region:'jp',language:'ja',provideRouteAlternatives:false},STATE.currentDestGeo,_rjOrigin), // ★道路経由ルート
+                    region:'jp',language:'ja',provideRouteAlternatives:false},STATE.currentDestGeo,_rjOrigin,{reroute:true,heading:fwdHeading,speed:STATE._drSpeed||0}), // ★道路経由ルート
         function(res,st2){
           if(!STATE.rerouteInProgress)return; // すでに採用済み／ナビ終了
           var _why=[],_rjSc=-1;
