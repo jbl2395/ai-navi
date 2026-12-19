@@ -4573,7 +4573,7 @@ function liveOnMessage(txt){
     try{_navLog('live-turn',{u:String(LIVE.userText||'').slice(0,30), echo:(LIVE.userText&&liveIsEcho(LIVE.userText))?1:0, a:String(LIVE._outText||'').slice(0,30), g:LIVE.dg.gated||0, b:LIVE.dg.barge||0});}catch(e){} // ★何を聞いて何と答えたか（勝手に話す不具合の切り分け用）
     if(LIVE.transcript.length>20) LIVE.transcript=LIVE.transcript.slice(-20);
     // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
-    if(!LIVE.isNav && LIVE._outText) homeAnswer(LIVE._outText, _txtIsQuestion(LIVE._outText));
+    if(!LIVE.isNav && LIVE._outText) homeAnswer(LIVE._outText, liveIsConfirmAsk(LIVE._outText));
     LIVE._outText=''; LIVE.userText='';
   }
   liveDiag();
@@ -5514,6 +5514,17 @@ var TXT_MAX_STEPS=4;          // 1回の入力で関数呼び出しを繰り返�
 var TXT_RESET_MS=5*60*1000;   // これ以上間が空いたら文字の会話を仕切り直す
 
 function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
+// ★マイク会話: 「はい」ボタンは、ユーザーが行き先を言った後にAIが確認を取る時だけ出す
+//   （「どちらに行かれますか？」の挨拶や聞き返しでは出さない）。
+//   条件: 質問で終わる／ユーザーが話した後／検索候補か経由ルート案がある／確認の言い回し
+function liveIsConfirmAsk(t){
+  t=String(t||'');
+  if(!_txtIsQuestion(t)) return false;
+  if(!LIVE._userHeardAt) return false;
+  var hasCand=(LIVE.cands&&LIVE.cands.length>0)||!!ROUTE_VIA_PLAN;
+  if(!hasCand) return false;
+  return /よろしい|いいですか|良いですか|でいい|ですね|しますか|しましょうか|でしょうか|ますか|ですか/.test(t);
+}
 function _txtIsQuestion(t){ return /[？?]\s*[」』）)]?\s*$/.test(String(t||'')); }
 
 // 入力窓にAIの返事を表示（ask=true で「はい」ボタン、dim=true は状態表示の薄い文字）
