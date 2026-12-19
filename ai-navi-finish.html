@@ -9050,6 +9050,10 @@ function setNavWaitingMode(map,origin,destGeo){
 }
 
 function beginNavigation(){
+  // ★二重開始防止: 自動開始（目的地確定後1.2秒）と「案内開始」ボタンが重なると、ルート計算〜案内開始が
+  //   2回走り、開始の発話も2回出ていた。開始処理の途中（15秒以内）に来た2回目は無視する。
+  if(STATE._beginPendingAt && Date.now()-STATE._beginPendingAt<15000){ try{_navLog('begin-dup',{ms:Date.now()-STATE._beginPendingAt});}catch(_bd){} return; }
+  STATE._beginPendingAt=Date.now();
   // ★ログリセット(v14): 案内開始ボタンでのみ走行ログを消す。startNavigation() はリルート時にも
   //   走るため、そちらに入れると1回の走行のログが分断される。ここなら直後の
   //   calcRouteAndStartNav→attachPathToSteps が走るので実走ルートの tollspan は残る。
@@ -9067,6 +9071,7 @@ function beginNavigation(){
     if(STATE.directionsRenderer){STATE.directionsRenderer.setMap(null);STATE.directionsRenderer=null;}
     calcRouteAndStartNav(STATE.currentMap,realOrigin,STATE.currentDestGeo,STATE.currentDest);
   },function(e){
+    STATE._beginPendingAt=0;
     if(e.code===1){showLocationNotice();showAiBubble('位置情報の許可が必要です。設定でオンにしてください。');}
     else{showAiBubble('GPS取得に失敗しました。もう一度「案内開始」を押してください。');setNavInstruction('⚠','GPS取得失敗','');}
   },{enableHighAccuracy:true,timeout:12000,maximumAge:0});
@@ -9095,13 +9100,13 @@ function calcRouteAndStartNav(map,origin,destGeo,destName){
       if(_shortMode)_shortestFirst(result); // ★v8: 総距離が最小の候補を routes[0] に入れ替える
       dr.setDirections(result);var leg=result.routes[0].legs[0];
       STATE.routeSteps=leg.steps;STATE.stepIdx=0;STATE.spokenPhase={};STATE.spokenStraight={};STATE._destNearSpoken=false;STATE._rfSoonPlan=null;STATE._houmenSoon={};STATE._missWatch=null;STATE._recedeCnt=0;STATE._parkSnap=null;updateRouteInfoUI(leg);attachPathToSteps(result);checkTollRoad(result);STATE._phase3=false; // ★フェーズ3: 新規トリップでラッチ解除
-      if(checkImmediateArrival(origin,destGeo)){setNavInstruction('🏁',destName+'に到着','');speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');setTimeout(exitNav,6000);return;}
+      if(checkImmediateArrival(origin,destGeo)){STATE._beginPendingAt=0;setNavInstruction('🏁',destName+'に到着','');speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');setTimeout(exitNav,6000);return;}
       zoomToDriverView(map,origin,function(){
         var ctx=getAudioCtx();
         if(ctx&&ctx.state==='suspended'){ctx.resume().then(function(){playStartSound();});}else{playStartSound();}
-        setTimeout(function(){startGpsTracking(map,destGeo,0);},400);
+        setTimeout(function(){STATE._beginPendingAt=0;startGpsTracking(map,destGeo,0);},400);
       });
-    }else{setNavInstruction('⚠','ルート計算失敗','');}
+    }else{STATE._beginPendingAt=0;setNavInstruction('⚠','ルート計算失敗','');}
   });
 }
 
@@ -11368,6 +11373,7 @@ function exitNav(){
   STATE._firstGuideSpoken=false; // ★ 次のナビ開始で再び注意書きを発話できるよう戻す
   STATE._waypointMainDest=null;STATE._waypointMainDestName=null;STATE._resumeMainPending=null; // ★経由地状態もリセット
   STATE.routeVia=null;ROUTE_VIA_PLAN=null; // ★道路経由ルートもリセット
+  STATE._beginPendingAt=0; // ★二重開始防止の待ちも解除
   try{ if(typeof LIVE!=='undefined' && LIVE.active) liveStop('exit'); }catch(_lvx){} // ★Live API: ナビ終了で会話も切断
   STATE._phase3=false; // ★フェーズ3: ナビ終了でラッチ解除
   if(STATE.compassListener){window.removeEventListener('deviceorientation',STATE.compassListener,true);STATE.compassListener=null;}
