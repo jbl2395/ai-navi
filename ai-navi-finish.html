@@ -5254,6 +5254,14 @@ function _rvMarkPassed(cur){
   });
   for(var k=0;k<last;k++) rv.points[k].passed=true;
 }
+// 出発時の発話: 指定道路を通るルートなら「高速道路を通るルートです。◯◯経由で案内します。」
+function routeViaStartMsg(destGeo){
+  var rv=STATE.routeVia;
+  if(!rv||!routeViaRemain(destGeo,{lat:STATE.lastLat,lng:STATE.lastLng}).length) return '';
+  var road=String(rv.road||rv.kw).replace(/(を経由して|を経由|経由で|経由|を通って|を通る|を使って|で)$/,'');
+  var general=/^(国道|県道|府道|都道|道道|市道|町道|村道)|号線?$/.test(road);
+  return (general?'':'高速道路を通るルートです。')+road+'経由で案内します。';
+}
 // DirectionsService のリクエストに経由点を入れる（既にある waypoints の後ろに足す）
 function routeViaInject(req, destGeo, cur){
   var r=routeViaRemain(destGeo, cur);
@@ -10059,7 +10067,9 @@ function startGpsTracking(map,destGeo,fromStepIdx){
     STATE._apSideSpeaking=false;STATE._apSideHoldFrom=0;  // ★v28
     STATE._approachStartAt=0;STATE._approachStartPos=null;
     var tollNoticeVisible=document.getElementById('toll-notice').classList.contains('show');
-    var startMsg=getRouteTypeMsg()+(tollNoticeVisible?'有料道路を含みます。':'');
+    var startMsg=getRouteTypeMsg();
+    try{ var _vm=routeViaStartMsg(destGeo); if(_vm) startMsg=_vm+startMsg.replace('ルート案内を開始します。',''); }catch(_vme){} // ★道路経由ルート: 「高速道路を通るルートです。京奈和道路経由で案内します。」
+    startMsg+=(tollNoticeVisible?'有料道路を含みます。':'');
     // ★ 最初の交差点案内は「メッセージ生成のみ」で予約し、開始発話を言い切ってから発話する。
     //   （開始発話が途中で打ち切られて次の交差点案内が割り込む問題を防止）
     announceFirstTurn(fromStepIdx,false,true); // deferSpeak=true: 発話せずメッセージだけ確定
