@@ -5561,13 +5561,43 @@ function onDestFocus(){ if(LIVE.active && !LIVE.isNav) liveHandoverToText(); }
 function onYesBtn(){
   var y=document.getElementById('yes-btn'); if(y) y.classList.remove('show');
   if(LIVE.active && !LIVE.isNav){
-    // マイク会話中: 声の代わりに「はい」を送る
-    try{ LIVE.ws.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:'はい'}]}], turnComplete:true}})); }catch(e){}
+    // ★マイク会話中: 「はい」ボタンはアプリ側で直接決定する。
+    //   （以前は文字の「はい」をAIに送っていたが、音声モデルが clientContent の文字に反応しないことがあり、
+    //     マイクで「はい」と言えば進むのにボタンでは通じなかった）
     LIVE.lastActivity=Date.now();
     LIVE.transcript.push({r:'user', t:'はい'});
+    if(liveYesDirect()) return;
+    // 決められない時はAIに伝える（realtimeInput.text は音声モデルでも反応する）
+    try{ LIVE.ws.send(JSON.stringify({realtimeInput:{text:'はい'}})); }catch(e){}
+    try{_navLog('live-yes',{how:'send'});}catch(e){}
     return;
   }
   txtSubmit('はい');
+}
+
+// 「はい」ボタン（マイク会話中）: AIが確認していた内容をアプリで直接実行する。実行できたら true
+function liveYesDirect(){
+  var q=String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'');
+  // ① 経由ルート案の確認中なら、その道路経由で案内
+  if(ROUTE_VIA_PLAN && Date.now()-ROUTE_VIA_PLAN.at<ROUTE_VIA_PLAN_TTL_MS && (q.indexOf(ROUTE_VIA_PLAN.kw)>=0 || /経由|通る|ルート/.test(q))){
+    var ap=routeViaApply();
+    if(ap.ok){ try{_navLog('live-yes',{how:'via'});}catch(e){} homeAnswerClear(); ap.run(); return true; }
+  }
+  // ② 検索候補の確認中なら、AIが名前を挙げた候補（無ければ1件目）を目的地に
+  var cs=LIVE.cands||[]; if(!cs.length) return false;
+  var c=null, qn=liveNorm(q);
+  cs.forEach(function(x){ if(!c && x.name && qn.indexOf(liveNorm(x.name))>=0) c=x; });
+  if(!c){ cs.forEach(function(x){ var core=liveNorm(String(x.name||'').replace(/株式会社|有限会社|\(株\)|（株）/g,'')).slice(0,6); if(!c && core.length>=2 && qn.indexOf(core)>=0) c=x; }); }
+  if(!c && cs.length===1) c=cs[0];
+  if(!c) return false;
+  // 道路の指定があるのに経由ルートを確かめていない時は、AIに任せる（勝手に通常ルートにしない）
+  var rd=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd) rd=routeViaRoadFromText(x.t||''); }); }catch(e){}
+  if(rd && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000) return false;
+  STATE.routeVia=null; setRoutePref(liveUserSaidGeneral());
+  try{_navLog('live-yes',{how:'cand', n:String(c.name).slice(0,16)});}catch(e){}
+  homeAnswerClear();
+  liveExecutePlace(c, false);
+  return true;
 }
 
 // マイク会話 → 文字の会話へ引き継ぐ（録音を即中止）
