@@ -4391,7 +4391,7 @@ function liveStart(isNav){
   var cfg=liveSettings();
   var seq=++LIVE.sessionSeq;
   LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
-  LIVE.transcript=[]; LIVE._outText=''; LIVE._homeTapShown=false;
+  LIVE.transcript=[]; LIVE._outText=''; LIVE._homeTapShown=false; LIVE._userHeardAt=0; LIVE._aiAudioUntil=0; LIVE._noiseRms=null;
   if(!isNav){ TXT.history=[]; TXT.seq++; TXT.busy=false; } // 文字の会話は新しい音声会話で仕切り直す
   LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
   LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
@@ -4548,6 +4548,7 @@ function liveOnMessage(txt){
   if(sc.inputTranscription && sc.inputTranscription.text){
     LIVE.lastActivity=Date.now();
     LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
+    if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2) LIVE._userHeardAt=Date.now(); // ユーザーが実際に話した
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
     LIVE.lastActivity=Date.now();
@@ -4569,12 +4570,25 @@ function liveOnMessage(txt){
     // ★会話の記録（文字入力に切り替えた時に引き継ぐ）
     if(LIVE.userText) LIVE.transcript.push({r:'user', t:LIVE.userText});
     if(LIVE._outText) LIVE.transcript.push({r:'model', t:LIVE._outText});
+    try{_navLog('live-turn',{u:String(LIVE.userText||'').slice(0,30), echo:(LIVE.userText&&liveIsEcho(LIVE.userText))?1:0, a:String(LIVE._outText||'').slice(0,30), g:LIVE.dg.gated||0, b:LIVE.dg.barge||0});}catch(e){} // ★何を聞いて何と答えたか（勝手に話す不具合の切り分け用）
     if(LIVE.transcript.length>20) LIVE.transcript=LIVE.transcript.slice(-20);
     // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
     if(!LIVE.isNav && LIVE._outText) homeAnswer(LIVE._outText, _txtIsQuestion(LIVE._outText));
     LIVE._outText=''; LIVE.userText='';
   }
   liveDiag();
+}
+
+// 文字の正規化（句読点・空白を除く）
+function liveNorm(t){ return String(t||'').replace(/[\s　、。,.!?！？「」『』…・ー〜~]/g,''); }
+// ユーザーの発話として届いた文字が、AI自身の直前の発話のこだまか
+function liveIsEcho(t){
+  var u=liveNorm(t); if(u.length<2) return false;
+  var ai=liveNorm((LIVE._outText||'')+(LIVE.transcript||[]).slice(-3).filter(function(x){return x.r==='model';}).map(function(x){return x.t;}).join('')+'どちらに行かれますかどちらにいかれますかどこに行かれますかどこにいかれますかどちらへ行かれますかどうされましたか');
+  if(ai.indexOf(u)>=0) return true;
+  // 8割以上の文字がAIの発話の2文字片と重なれば、こだまとみなす
+  var hit=0, tot=0; for(var i=0;i+1<u.length;i++){ tot++; if(ai.indexOf(u.substr(i,2))>=0) hit++; }
+  return tot>0 && hit/tot>=0.8;
 }
 
 function liveOnReady(){
@@ -4697,7 +4711,29 @@ function liveCaptureScriptProcessor(){
 function liveSendPcm(buf){
   if(!LIVE.active||!LIVE.ready||!LIVE.ws||LIVE.ws.readyState!==1) return;
   if(LIVE.navSpeaking) return; // ナビ音声を拾ってAIが反応しないよう、案内発話中は送らない
+  buf=liveEchoGate(buf);
   try{ LIVE.ws.send(JSON.stringify({realtimeInput:{audio:{data:_liveB64(buf), mimeType:'audio/pcm;rate='+LIVE_IN_RATE}}})); LIVE.dg.tx++; if(LIVE.dg.tx%25===0) liveDiag(); }catch(e){}
+}
+// ★こだま対策: AIが話している間（＋余韻0.5秒）は、スピーカーから回り込んだAI自身の声をマイクが拾い、
+//   AIが「ユーザーが話した」と思って勝手に検索・提案していた。この間は大きな声（割り込み）だけ通し、
+//   それ以外は無音にして送る。通常時のマイク音量を基準に、その数倍＋下限を割り込みのしきい値にする。
+var LIVE_ECHO_TAIL_MS=500, LIVE_BARGE_MIN_RMS=0.05, LIVE_BARGE_FACTOR=4;
+function liveEchoGate(buf){
+  try{
+    var a=new Int16Array(buf), n=a.length; if(!n) return buf;
+    var sum=0; for(var i=0;i<n;i++){ var v=a[i]/32768; sum+=v*v; }
+    var rms=Math.sqrt(sum/n), now=Date.now();
+    var busy=livePlaybackBusy();
+    if(busy) LIVE._aiAudioUntil=now+LIVE_ECHO_TAIL_MS;
+    if(!busy && now>(LIVE._aiAudioUntil||0)){
+      LIVE._noiseRms=(LIVE._noiseRms==null)?rms:(LIVE._noiseRms*0.95+Math.min(rms,0.05)*0.05); // AIが黙っている時の周囲音の目安
+      return buf;
+    }
+    var th=Math.max(LIVE_BARGE_MIN_RMS, (LIVE._noiseRms||0.01)*LIVE_BARGE_FACTOR);
+    if(rms>=th){ LIVE.dg.barge=(LIVE.dg.barge||0)+1; return buf; } // 割り込みの声は通す
+    LIVE.dg.gated=(LIVE.dg.gated||0)+1;
+    return new Int16Array(n).buffer; // 無音
+  }catch(e){ return buf; }
 }
 function _liveB64(buf){
   var u=new Uint8Array(buf), s='', CH=0x8000;
@@ -4793,7 +4829,8 @@ function liveSystemPrompt(){
    +'4b. search_places で見つからない会社名・施設名は、Google 検索で正式名称や所在地の住所を調べ、その正式名称か住所で search_places をもう一度呼ぶ。それでも無ければ、もう少し詳しく（地名など）教えてほしいと頼む。\n'
    +'5. 電話は「電話して」等と明示された時だけ call_contact。\n'
    +'6. 会話を終えたい様子なら短く挨拶して end_session を呼ぶ。\n'
-   +'7. 「（アプリより）」で始まる発言はアプリからの指示で、ユーザーの発話ではない。\n\n'
+   +'7. 「（アプリより）」で始まる発言はアプリからの指示で、ユーザーの発話ではない。\n'
+   +'8. ユーザーがまだ何も言っていない時、雑音や聞き取れない音、あなた自身の声のこだまのような入力には反応しない。行き先を推測して検索・提案せず、黙って待つ。\n\n'
    +'現在の状況:\n'+liveContextText();
 }
 
@@ -4836,6 +4873,12 @@ function liveHandleToolCalls(calls){
     try{_navLog('live-fc',{n:fc.name});}catch(e){}
     switch(fc.name){
       case 'search_places':
+        // ★ユーザーが何も言っていない（雑音・AI自身の声のこだま）のに検索しようとしたら止める
+        if(!LIVE._userHeardAt || Date.now()-LIVE._userHeardAt>60000){
+          try{_navLog('live-fc-block',{n:'search_places', q:String(args.query||'').slice(0,20)});}catch(e){}
+          reply({ok:false, error:'ユーザーはまだ何も話していません（雑音か、あなた自身の声のこだまです）。推測で探さず、何も言わずにユーザーの発話を待ってください'});
+          return;
+        }
         pendingAsync++;
         liveSearchPlaces(String(args.query||''), (args.nearby===undefined?!!(STATE.navStarted||STATE.navActive||STATE.navPaused):!!args.nearby), function(res){
           reply(res); if(--pendingAsync===0) done();
