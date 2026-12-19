@@ -4845,6 +4845,11 @@ function liveHandleToolCalls(calls){
       case 'add_waypoint':
         var c=liveFindCand(args.candidate_id);
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
+        // ★道路の指定（「国道42号線を経由して」等）があるのに経由ルートを確かめずに決めようとしたら、先に plan_route_via をさせる
+        if(fc.name==='set_destination' && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){
+          var _rd=''; try{ [LIVE.userText||''].concat((LIVE.transcript||[]).slice(-8).filter(function(x){return x.r==='user';}).map(function(x){return x.t||'';})).forEach(function(t){ if(!_rd) _rd=routeViaRoadFromText(t); }); }catch(e){}
+          if(_rd && !liveUserSaidGeneral()){ reply({ok:false, error:'ユーザーは「'+_rd+'」を通るよう指定しています。先に plan_route_via(road="'+_rd+'", candidate_id='+args.candidate_id+') を呼んで結果を伝えてください'}); return; }
+        }
         if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
         reply({ok:true, message:'設定しました。マイクを切断します'});
         if(fc.name==='set_destination'){ STATE.routeVia=null; setRoutePref(!!args.general_road || liveUserSaidGeneral()); } // 普通のルートで行き先を決め直した／一般道路の指定
@@ -5185,7 +5190,9 @@ function getPosRobust(cb){
 //   見つかった区間から経由点を作り、経由点付き（有料・高速は避けない）で実際のルートを計算し直して確かめる。
 //   大きな遠回りになる時（通常より+20分かつ1.5倍以上）は far=true を返す（近くにその道路が無い）。
 var ROUTE_VIA_FAR_MIN=20, ROUTE_VIA_FAR_RATIO=1.5;
+var ROUTE_VIA_LAST_AT=0; // 最後に plan_route_via を計算した時刻（道路指定の付け忘れガード用）
 function routeViaPlan(dest, road, viaNames, cb){
+  ROUTE_VIA_LAST_AT=Date.now();
   var kw=routeViaKeyword(road);
   if(!kw){ cb({ok:false, error:'道路名がわかりません'}); return; }
   var general=_rvIsGeneralRoad(kw);
@@ -5237,7 +5244,6 @@ function routeViaPlan(dest, road, viaNames, cb){
       };
       // ③ 高速道路: IC/JCTを探す
       var tryIcs=function(){
-        if(general){ fin(null); return; }
         _rvFindIcs(road, kw, viaNames, origin, dest, function(ics){
           if(!ics.length){ fin(null); return; }
           var near=function(c){ var b=null,bd=1e12; ics.forEach(function(p){ var d=_liveDistM(c.lat,c.lng,p.lat,p.lng); if(d<bd){bd=d;b=p;} }); return b; };
@@ -5253,23 +5259,37 @@ function routeViaPlan(dest, road, viaNames, cb){
           });
         });
       };
-      // ② 一般道: 有料・高速を避けた候補から探す
-      var tryGeneral=function(){
-        if(!general){ tryIcs(); return; }
+      // ② 一般道（国道◯号など）: 通常の候補と、有料・高速を避けた候補の両方から、その道路を一番長く通るものを選ぶ。
+      //   ★通常の有料ルートが入口までの短い区間だけ国道を通る場合に「通常ルートでも通る」と誤判定し、
+      //     有料道路のまま案内していた（有田川町→和歌山市で国道42号を指定した時など）。
+      if(general){
         dsvc.route(Object.assign(base(),{avoidHighways:true, avoidTolls:true, provideRouteAlternatives:true}), function(r3, st3){
-          var f=(st3===OK && r3 && r3.routes)?fromRoutes(r3.routes,'gen'):null;
-          if(!f){ fin(null); return; }
-          verify(f.pr, f.src, function(){ fin(null); });
+          var cands=[];
+          var add=function(routes, tag){ (routes||[]).forEach(function(rt,i){ if(_rvUsesRoad(rt,kw)){ var pr=_rvPointsFromRoute(rt,kw); if(pr) cands.push({pr:pr, src:tag+i}); } }); };
+          add(res.routes,'normal');
+          if(st3===OK && r3) add(r3.routes,'gen');
+          cands.sort(function(a,b){ return b.pr.km-a.pr.km; });
+          try{_navLog('via-cands',{kw:kw, c:cands.slice(0,4).map(function(c){ return c.src+':'+Math.round(c.pr.km); }).join(',')});}catch(e){}
+          var k=0;
+          var next=function(){
+            if(k>=cands.length||k>=3){ fin(null); return; }
+            var c=cands[k++];
+            // 入口までの数kmだけ通る等、ほんの少ししか通らないものは「その道路を通るルート」とみなさない
+            if(c.pr.km<Math.max(3, normal.km*0.15)){ fin(null); return; }
+            verify(c.pr, (c.src==='normal0' && cands[0]===c)?'normal0':c.src, next);
+          };
+          next();
         });
-      };
-      // ① 通常の候補から探す
-      var f1=fromRoutes(res.routes,'normal');
-      if(f1){
-        if(!general && f1.src!=='normal0'){ fin(res.routes[+f1.src.replace('normal','')], f1.pr, f1.src); return; } // 高速: その候補をそのまま使う（従来どおり）
-        verify(f1.pr, f1.src, tryGeneral);
         return;
       }
-      tryGeneral();
+      // ① 高速道路: 通常の候補にその道路を通るものがあればそれを使う
+      var f1=fromRoutes(res.routes,'normal');
+      if(f1){
+        if(f1.src!=='normal0'){ fin(res.routes[+f1.src.replace('normal','')], f1.pr, f1.src); return; }
+        verify(f1.pr, f1.src, tryIcs);
+        return;
+      }
+      tryIcs();
     });
   };
   var go=function(){ getPosRobust(run); };
@@ -5582,6 +5602,10 @@ function txtStep(seq, depth){
       } else if(fc.name==='set_destination'){
         var c=liveFindCand(args.candidate_id);
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
+        if(Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){ // ★道路の指定があるのに経由ルートを確かめていない
+          var _rdT=''; TXT.history.forEach(function(h){ if(h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && !routePrefFromText(h.parts[0].text)){ var x=routeViaRoadFromText(h.parts[0].text); if(x) _rdT=x; } });
+          if(_rdT){ reply({ok:false, error:'ユーザーは「'+_rdT+'」を通るよう指定しています。先に plan_route_via(road="'+_rdT+'", candidate_id='+args.candidate_id+') を呼んでください'}); return; }
+        }
         reply({ok:true});
         STATE.routeVia=null; // 普通のルートで行き先を決め直した
         setRoutePref(!!args.general_road || TXT.history.some(function(h){ return h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && routePrefFromText(h.parts[0].text); }));
