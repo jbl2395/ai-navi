@@ -4902,6 +4902,11 @@ function liveHandleToolCalls(calls){
           if(_rd && !liveUserSaidGeneral()){ reply({ok:false, error:'ユーザーは「'+_rd+'」を通るよう指定しています。先に plan_route_via(road="'+_rd+'", candidate_id='+args.candidate_id+') を呼んで結果を伝えてください'}); return; }
         }
         if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
+        // ★直前にAIが確認したのが「この行き先の道路経由ルート」なら、set_destination でも経由ルートで案内する
+        if(fc.name==='set_destination' && _livePlanForCand(ROUTE_VIA_PLAN, c) && _liveMentionsPlan((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'', ROUTE_VIA_PLAN)){
+          var apS=routeViaApply();
+          if(apS.ok){ reply({ok:true, message:'経由ルートで設定しました。マイクを切断します'}); try{_navLog('live-yes',{how:'via-setdest'});}catch(e){} finalAction=apS.run; return; }
+        }
         reply({ok:true, message:'設定しました。マイクを切断します'});
         if(fc.name==='set_destination'){ STATE.routeVia=null; setRoutePref(!!args.general_road || liveUserSaidGeneral()); } // 普通のルートで行き先を決め直した／一般道路の指定
         finalAction=function(){ liveExecutePlace(c, fc.name==='add_waypoint'); };
@@ -5594,11 +5599,22 @@ function onYesBtn(){
   txtSubmit('はい');
 }
 
+// AIの文（文字起こし）が経由ルート案の話か。「国道42号」が「42号線」「42号」等と書かれても一致させる
+function _liveMentionsPlan(q, p){
+  q=String(q||''); if(!p) return false;
+  if(/通常|普通/.test(q)) return false;
+  if(q.indexOf(p.kw)>=0 || /経由|ルート|通って|通る/.test(q)) return true;
+  var m=String(p.kw).match(/(\d+)/); if(m && new RegExp('(^|[^0-9])'+m[1]+'号').test(liveNorm(q).replace(/[０-９]/g,function(c){return String.fromCharCode(c.charCodeAt(0)-0xFEE0);}))) return true;
+  return false;
+}
+// 経由ルート案が、この候補（行き先）についてのものか
+function _livePlanForCand(p, c){ return !!(p && c && Date.now()-p.at<ROUTE_VIA_PLAN_TTL_MS && _liveDistM(p.dest.lat,p.dest.lng,c.lat,c.lng)<300); }
+
 // 確認の表示文を、検索結果・経由ルート案から作る（決めた内容は「はい」ボタン用に控える）
 function liveConfirmText(q){
   LIVE._confirm=null;
   var p=ROUTE_VIA_PLAN;
-  if(p && Date.now()-p.at<90*1000 && (String(q).indexOf(p.kw)>=0 || /経由|ルート/.test(q)) && !/通常|普通/.test(q)){
+  if(p && Date.now()-p.at<90*1000 && _liveMentionsPlan(q, p)){
     LIVE._confirm={via:true};
     var d=p.viaMin-p.normalMin;
     return p.dest.name+(p.dest.area?('（'+p.dest.area+'）'):'')+'\n'+p.kw+'経由 約'+p.viaMin+'分'+(d>0?('（+'+d+'分）'):'')+'でよろしいですか？';
@@ -5618,7 +5634,7 @@ function liveAgreedToViaPlan(userText){
   if(!/^(はい|うん|ええ|お願い|おねがい|それで|そうして|オッケー|ok|OK|いいよ|いいです|大丈夫|よろしく)/.test(u)) return false;
   if(/いいえ|違う|ちがう|やめ|通常|普通/.test(u)) return false;
   var q=String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'');
-  return q.indexOf(p.kw)>=0 && !/通常|普通/.test(q);
+  return _liveMentionsPlan(q, p);
 }
 
 // 「はい」ボタン（マイク会話中）: AIが確認していた内容をアプリで直接実行する。実行できたら true
@@ -5626,6 +5642,10 @@ function liveYesDirect(){
   // ★表示した確認の内容をそのまま実行する（文字起こしの漢字違いで候補を取り違えない）
   var cf=LIVE._confirm; LIVE._confirm=null;
   if(cf && cf.via){ var ap0=routeViaApply(); if(ap0.ok){ try{_navLog('live-yes',{how:'via'});}catch(e){} homeAnswerClear(); ap0.run(); return true; } }
+  if(cf && cf.cand && _livePlanForCand(ROUTE_VIA_PLAN, cf.cand) && !/通常|普通/.test(String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||''))){
+    // ★この行き先の経由ルート案がある（ユーザーが道路を指定した）→ 経由ルートで案内（以前はここで経由を捨てて有料ルートになっていた）
+    var ap1=routeViaApply(); if(ap1.ok){ try{_navLog('live-yes',{how:'via-cand'});}catch(e){} homeAnswerClear(); ap1.run(); return true; }
+  }
   if(cf && cf.cand){
     var rd0=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd0) rd0=routeViaRoadFromText(x.t||''); }); }catch(e){}
     if(!(rd0 && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000)){
@@ -5650,6 +5670,7 @@ function liveYesDirect(){
   // 道路の指定があるのに経由ルートを確かめていない時は、AIに任せる（勝手に通常ルートにしない）
   var rd=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd) rd=routeViaRoadFromText(x.t||''); }); }catch(e){}
   if(rd && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000) return false;
+  if(_livePlanForCand(ROUTE_VIA_PLAN, c) && !/通常|普通/.test(q)){ var ap2=routeViaApply(); if(ap2.ok){ try{_navLog('live-yes',{how:'via-cand'});}catch(e){} homeAnswerClear(); ap2.run(); return true; } }
   STATE.routeVia=null; setRoutePref(liveUserSaidGeneral());
   try{_navLog('live-yes',{how:'cand', n:String(c.name).slice(0,16)});}catch(e){}
   homeAnswerClear();
@@ -9120,7 +9141,7 @@ function calcRouteAndDisplay(map,origin,destGeo,destName){
       dr.setDirections(result);var leg=result.routes[0].legs[0];
       STATE.routeSteps=leg.steps;STATE.stepIdx=0;STATE.spokenPhase={};STATE.spokenStraight={};STATE._destNearSpoken=false;STATE._rfSoonPlan=null;STATE._houmenSoon={};STATE._missWatch=null;STATE._recedeCnt=0;STATE._parkSnap=null;updateRouteInfoUI(leg);attachPathToSteps(result);checkTollRoad(result);STATE._phase3=false; // ★フェーズ3: 新規トリップでラッチ解除
       if(checkImmediateArrival(origin,destGeo)){dr.setMap(map);setNavInstruction('🏁',destName+'に到着','');speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');setTimeout(exitNav,6000);return;}
-      fitMapToRoute(map,result,function(){dr.setMap(map);setTimeout(function(){zoomToDriverView(map,origin,function(){showTopButtons();if(STATE.routeSteps.length>0){var _iS=(STATE.routeSteps.length>1)?STATE.routeSteps[1]:STATE.routeSteps[0];setNavInstruction('↑',stripHtml(_iS.instructions),_iS.distance.text+'先');}showAiBubble('「案内開始」を押してください');setNavWaitingMode(map,origin,destGeo);});},2000);});
+      fitMapToRoute(map,result,function(){dr.setMap(map);setTimeout(function(){zoomToDriverView(map,origin,function(){showTopButtons();if(STATE.routeSteps.length>0){var _iS=(STATE.routeSteps.length>1)?STATE.routeSteps[1]:STATE.routeSteps[0];setNavInstruction('↑',stripHtml(_iS.instructions),_iS.distance.text+'先');}showAiBubble(STATE._resumeAutoStart?'まもなく案内を開始します':'「案内開始」を押してください');setNavWaitingMode(map,origin,destGeo);});},2000);});
     }else{
       var msg='ルートエラー: '+status;if(status==='REQUEST_DENIED')msg='Directions API未有効';else if(status==='OVER_QUERY_LIMIT')msg='APIクォータ超過';else if(status==='ZERO_RESULTS')msg='ルートが見つかりません';
       setNavInstruction('⚠',msg,'');showAiBubble(msg);
@@ -9449,7 +9470,7 @@ function setNavWaitingMode(map,origin,destGeo){
   try{programmaticSetOptions(map,{gestureHandling:'greedy'});}catch(e){}
   attachInteractionListeners(map);
   var btn=document.getElementById('btn-pause');btn.innerHTML='⏸<br>一時停止';btn.classList.remove('paused');
-  setNavInstruction('▶','「案内開始」を押して','');
+  setNavInstruction('▶',STATE._resumeAutoStart?'まもなく案内を開始します':'「案内開始」を押して',''); // ★自動開始の時は押す必要がない
   // ★v19(B): 中断からの復帰時だけ、ここまで来たら自動で「案内開始」まで進める
   if(STATE._resumeAutoStart){
     STATE._resumeAutoStart=false;
