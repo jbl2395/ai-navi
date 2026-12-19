@@ -9248,6 +9248,7 @@ function routeHasToll(result,routeIndex){
     var steps=result.routes[_ri].legs[0].steps;
     for(var i=0;i<steps.length;i++){var instr=(steps[i].instructions||'').toLowerCase();if(/toll|有料|高速|expressway|highway|turnpike|motorway/.test(instr))return true;}
     var summary=(result.routes[_ri].summary||'').toLowerCase();if(/toll|有料|高速|express/.test(summary))return true;
+    var warn=(result.routes[_ri].warnings||[]).join(' ').toLowerCase();if(/toll|有料/.test(warn))return true; // ★Googleの注意書き「有料道路を含みます」も見る
   }catch(e){}
   return false;
 }
@@ -10340,7 +10341,8 @@ function startGpsTracking(map,destGeo,fromStepIdx){
     STATE._apSideTrail=null;                             // ★v27 駐車前の古い向きを拾わないよう専用トレイルを空にする
     STATE._apSideSpeaking=false;STATE._apSideHoldFrom=0;  // ★v28
     STATE._approachStartAt=0;STATE._approachStartPos=null;
-    var tollNoticeVisible=document.getElementById('toll-notice').classList.contains('show');
+    // ★有料道路を含むルートなら必ず「有料道路を含みます。」と言う（従来は画面の有料表示(8秒で消える)が出ている間だけだった）
+    var tollNoticeVisible=!!STATE._routeHasToll||document.getElementById('toll-notice').classList.contains('show');
     var startMsg=navStartMsg(destGeo);
     startMsg+=(tollNoticeVisible?'有料道路を含みます。':'');
     // ★ 最初の交差点案内は「メッセージ生成のみ」で予約し、開始発話を言い切ってから発話する。
