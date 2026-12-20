@@ -4244,7 +4244,7 @@ function chatExecuteDest(cand, isWaypoint){
     STATE.currentDest=cand.name;
     STATE.currentGeoData=geoData;
     STATE.currentDestTypes=cand.types||null;
-    speakTTSOnly(cand.name+'へ案内を開始します。');
+    if(!(LIVE_ACK_ENABLE && STATE._liveAckAt && Date.now()-STATE._liveAckAt<LIVE_ACK_DUP_MS)) speakTTSOnly(cand.name+'へ案内を開始します。'); // ★LIVE_ACK 済みなら重ねない
     globe.rotateToTarget(geoData.lng);
     setTimeout(function(){ startZoomFlow(cand.name,'live',geoData); }, 2200);
   }
@@ -4812,6 +4812,20 @@ var VIA_NOCONFIRM_ENABLE=true;
 //   false で従来の動作に戻る
 // ============================================================
 var LIVE_CONFIRM_FIX_ENABLE=true;
+// ★マイク会話で行き先が決まったら、マイクを切った直後にアプリの声ですぐ返事をする（LIVE_ACK）
+//   以前: 「家に帰ります」→ マイクが切れ、自宅の検索・地球儀のズーム・ルート計算の数秒間が無言だった。
+//   今:   「自宅までのルートを探します。少々お待ちください。」→（案内開始）「自宅まで案内します。」
+//   false で従来の動作に戻る
+var LIVE_ACK_ENABLE=true;
+var LIVE_ACK_DUP_MS=4000; // この間はホーム画面の「〇〇へ案内を開始します。」を重ねて言わない
+function liveAck(name, via){
+  if(!LIVE_ACK_ENABLE) return false;
+  var m=(via?(via+'経由で、'):'')+(name||'目的地')+'までのルートを探します。少々お待ちください。';
+  STATE._liveAckAt=Date.now();
+  try{_navLog('live-ack',{msg:m.slice(0,40)});}catch(e){}
+  try{ speakTTSOnly(m); }catch(e){}
+  return true;
+}
 var LIVE_LAST_START_MS=5*60*1000;
 // 同意だけの短い発話か（「はい」「お願い」等。地名などが混ざれば false。「いい」だけは false＝AIに任せる）
 var LIVE_YES_WORDS_RE=/よろしくお願いします|よろしくおねがいします|お願いします|おねがいします|お願い|おねがい|それでいいです|それでいい|それでお願い|それで|そうしてください|そうして|そうです|そう|オッケー|おっけー|ok|okay|いいよ|いいです|大丈夫です|大丈夫|だいじょうぶ|よろしく|はい|うん|ええ|ね|よ|です/g;
@@ -4908,7 +4922,7 @@ function routeViaNoConfirm(res, dest, how, userTexts){
           run:function(){
             STATE.routeVia=null; ROUTE_VIA_NOCFM=null;
             STATE._viaNoCfmMsg={at:Date.now(), fail:fail};
-            if(c.isHome){ liveStop('action'); liveNoteStart('自宅',''); goHomeNav({geo:{lat:c.lat, lng:c.lng, addr:c.addr}, keepPref:true}); return; }
+            if(c.isHome){ var _aL=!!LIVE.active; liveStop('action'); liveNoteStart('自宅',''); if(_aL) liveAck('自宅',''); goHomeNav({geo:{lat:c.lat, lng:c.lng, addr:c.addr}, keepPref:true}); return; }
             liveExecutePlace(c, false);
           }};
 }
@@ -5111,7 +5125,7 @@ function liveHandleToolCalls(calls){
       case 'navigate_home':
         reply({ok:true});
         var _gh=!!args.general_road || liveUserSaidGeneral();
-        finalAction=function(){ liveStop('action'); try{ liveNoteStart('自宅',''); }catch(e){} try{ goHomeNav({general:_gh}); }catch(e){} };
+        finalAction=function(){ liveStop('action'); try{ liveNoteStart('自宅',''); }catch(e){} try{ liveAck('自宅',''); }catch(e){} try{ goHomeNav({general:_gh}); }catch(e){} }; // ★LIVE_ACK
         return;
       case 'change_route_type':
         var ct=routeChangeType(!!args.general_road);
@@ -5255,7 +5269,9 @@ function liveSearchPlaces(query, nearby, cb){
 // 確定した候補を実行: マイクを切断 → 目的地欄に反映 → 案内を自動開始
 function liveExecutePlace(c, isWaypoint){
   try{ liveNoteStart(c&&c.name, STATE.routeVia?STATE.routeVia.kw:''); }catch(e){} // ★G: 直前に開始した案内
+  var _ackLive=false; try{ _ackLive=!!(typeof LIVE!=='undefined' && LIVE.active); }catch(e){}
   liveStop('action');
+  try{ if(_ackLive){ var _rv=STATE.routeVia; liveAck(c&&c.name, (_rv && _rv.dest && c && _liveDistM(_rv.dest.lat,_rv.dest.lng,c.lat,c.lng)<ROUTE_VIA_DEST_MATCH_M)?_rv.kw:''); } }catch(e){} // ★LIVE_ACK: すぐ返事
   try{ var di=document.getElementById('dest-input'); if(di && !isWaypoint) di.value=c.name; }catch(e){}
   // ★ホーム画面(#app表示中)かどうかは画面で判定する。前回の走行の状態フラグが残っていると、
   //   ホーム画面なのに「案内中の目的地変更」に進み、見えない地図でルートを引いて地球儀のまま止まっていた。
@@ -5583,7 +5599,7 @@ function routeViaApply(){
   try{_navLog('via-apply',{kw:p.kw, n:p.points.length});}catch(e){}
   var msg=p.kw+'経由のルートに変更します。';
   return {ok:true, plan:p, run:function(){
-    if(p.cand && p.cand.isHome){ try{ liveNoteStart('自宅', p.kw); }catch(e){} goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
+    if(p.cand && p.cand.isHome){ try{ liveNoteStart('自宅', p.kw); }catch(e){} try{ if(LIVE.active){ liveStop('action'); liveAck('自宅', p.kw); } }catch(e){} goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
     if(p.cand){ liveExecutePlace(p.cand, false); return; }
     liveStop('action');
     // 寄り道中・寄り道後の一時停止中: 最終目的地へ戻る時に経由ルートを使う
@@ -10708,6 +10724,7 @@ function startGpsTracking(map,destGeo,fromStepIdx){
     var tollNoticeVisible=!!STATE._routeHasToll||document.getElementById('toll-notice').classList.contains('show');
     var startMsg=navStartMsg(destGeo);
     startMsg+=(tollNoticeVisible?'有料道路を含みます。':'');
+    try{_navLog('start-say',{msg:String(startMsg).slice(0,40)});}catch(_ssE){} // ★I: 案内開始時に何を言ったか
     // ★ 最初の交差点案内は「メッセージ生成のみ」で予約し、開始発話を言い切ってから発話する。
     //   （開始発話が途中で打ち切られて次の交差点案内が割り込む問題を防止）
     announceFirstTurn(fromStepIdx,false,true); // deferSpeak=true: 発話せずメッセージだけ確定
