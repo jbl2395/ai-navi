@@ -4567,6 +4567,8 @@ function liveOnMessage(txt){
     }
   }
   if(sc.turnComplete){
+    // ★E: 「違う」「いいえ」等 → 確認中の候補を捨てる（このあと声・ボタンの「はい」でも決めない）
+    try{ if(LIVE_CONFIRM_FIX_ENABLE && LIVE.userText && liveIsDeny(LIVE.userText)){ _navLog('live-deny',{u:liveNorm(LIVE.userText).slice(0,20), cf:LIVE._confirm?1:0}); if(LIVE._confirm && LIVE._confirm.cand){ LIVE._denied=(LIVE._denied||[]).concat([LIVE._confirm.cand]); } LIVE._confirm=null; var _yb=document.getElementById('yes-btn'); if(_yb) _yb.classList.remove('show'); } }catch(e){}
     // ★経由ルートの確認に声で「はい」と答えたのに、AIが案内を始めない（同じ確認を繰り返す・言うだけ）時はアプリで開始する
     try{ if(liveAgreedToViaPlan(LIVE.userText)){ var _ap=routeViaApply(); if(_ap.ok){ _navLog('live-yes',{how:'via-voice'}); homeAnswerClear(); _ap.run(); return; } } }catch(e){}
     // ★会話の記録（文字入力に切り替えた時に引き継ぐ）
@@ -4574,6 +4576,11 @@ function liveOnMessage(txt){
     if(LIVE._outText) LIVE.transcript.push({r:'model', t:LIVE._outText});
     try{_navLog('live-turn',{u:String(LIVE.userText||'').slice(0,30), echo:(LIVE.userText&&liveIsEcho(LIVE.userText))?1:0, a:String(LIVE._outText||'').slice(0,30), g:LIVE.dg.gated||0, b:LIVE.dg.barge||0});}catch(e){} // ★何を聞いて何と答えたか（勝手に話す不具合の切り分け用）
     if(LIVE.transcript.length>20) LIVE.transcript=LIVE.transcript.slice(-20);
+    // ★B: 候補の確認に声で「はい」等とだけ答えたら、「はい」ボタンと同じくアプリで決める（AIの set_destination が失敗しても1回で開始）
+    try{ if(LIVE_CONFIRM_FIX_ENABLE && LIVE.active && !LIVE.isNav && LIVE._confirm && liveIsYesOnly(LIVE.userText)){
+      _navLog('live-yes',{how:'voice', u:liveNorm(LIVE.userText).slice(0,10)});
+      if(liveYesDirect()){ LIVE._outText=''; LIVE.userText=''; return; }
+    } }catch(e){}
     // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
     if(!LIVE.isNav && LIVE._outText){
       var _ask=liveIsConfirmAsk(LIVE._outText);
@@ -4793,6 +4800,62 @@ function liveNavSpeakBegin(text){
 //   false で従来の動作（AIが結果を伝えて同意を確認する）に戻る。
 // ============================================================
 var VIA_NOCONFIRM_ENABLE=true;
+// ============================================================
+// ★マイク会話の確認・訂正（LIVE_CONFIRM_FIX）
+//   A. AIの set_destination の候補番号が合わない時は、確認していた候補／AIが名前を言った候補／1件だけの候補で決める
+//   B. AIの確認に、声で「はい」等とだけ答えたらアプリで決める（AIの関数呼び出しが失敗しても1回で案内開始）
+//   C. AIの文が「。」で終わっても確認の言い回しなら「はい」ボタンを出す（ホーム画面）
+//   D. 雑音などユーザーが道路を言っていないのに plan_route_via が来た時は、確認なしで始めない
+//   E. 「違う」「いいえ」等で確認中の候補を捨てる（声・ボタンの「はい」でも決めない）
+//   F. 新しく検索したら前の確認を捨てる（いきなり言い直してもよい）
+//   G. 直前に開始した案内（5分以内）をAIに伝え、マイクを押し直して「違う」と言えば設定し直せる
+//   false で従来の動作に戻る
+// ============================================================
+var LIVE_CONFIRM_FIX_ENABLE=true;
+var LIVE_LAST_START_MS=5*60*1000;
+// 同意だけの短い発話か（「はい」「お願い」等。地名などが混ざれば false。「いい」だけは false＝AIに任せる）
+var LIVE_YES_WORDS_RE=/よろしくお願いします|よろしくおねがいします|お願いします|おねがいします|お願い|おねがい|それでいいです|それでいい|それでお願い|それで|そうしてください|そうして|そうです|そう|オッケー|おっけー|ok|okay|いいよ|いいです|大丈夫です|大丈夫|だいじょうぶ|よろしく|はい|うん|ええ|ね|よ|です/g;
+function liveIsYesOnly(t){
+  var u=liveNorm(t).toLowerCase(); if(!u || u.length>16) return false;
+  if(liveIsDeny(t)) return false;
+  if(!/はい|うん|ええ|お願い|おねがい|それで|そうして|そうです|オッケー|おっけー|ok|いいよ|いいです|大丈夫|だいじょうぶ|よろしく/.test(u)) return false;
+  return u.replace(LIVE_YES_WORDS_RE,'')==='';
+}
+// 否定・取り消しか（「違う」「いいえ」「そこじゃない」等）
+function liveIsDeny(t){
+  var u=liveNorm(t); if(!u) return false;
+  return /違う|違い|ちがう|ちがい|いいえ|じゃない|じゃなくて|ではない|ではなく|キャンセル|やめて|やめる|取り消|とりけし/.test(u) || /^(いや|ノー|no)/i.test(u);
+}
+// A: 候補番号が合わない時の救済
+function liveCandFallback(raw, how){
+  var cs=LIVE.cands||[]; if(!LIVE_CONFIRM_FIX_ENABLE || !cs.length) return null;
+  var c=null, why='none';
+  var cf=LIVE._confirm; if(cf && cf.cand && cs.indexOf(cf.cand)>=0){ c=cf.cand; why='confirm'; }
+  if(!c){
+    var q=liveNorm(String((LIVE.transcript||[]).filter(function(x){return x.r==='model';}).slice(-1).map(function(x){return x.t;})[0]||'')+(LIVE._outText||''));
+    cs.forEach(function(x){ if(!c && x.name && q.indexOf(liveNorm(x.name))>=0){ c=x; why='name'; } });
+    if(!c) cs.forEach(function(x){ var core=liveNorm(String(x.name||'').replace(/株式会社|有限会社|\(株\)|（株）/g,'')).slice(0,6); if(!c && core.length>=2 && q.indexOf(core)>=0){ c=x; why='core'; } });
+  }
+  if(!c && cs.length===1 && (LIVE._denied||[]).indexOf(cs[0])<0){ c=cs[0]; why='one'; }
+  try{_navLog('live-fc-cand',{id:String(raw===undefined?'undef':raw).slice(0,12), how:how, fb:why, n:cs.length});}catch(e){}
+  return c;
+}
+// D: ユーザー自身が（その）道路を言ったか。行き先が自宅なら「家・自宅・帰る」等も要る
+function liveUserSaidRoad(kw, texts, toHome){
+  var all=liveNorm((texts||[]).join(' ')).replace(/[０-９]/g,function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); });
+  if(!all) return false;
+  if(toHome && !/家|自宅|うち|帰/.test(all)) return false;
+  kw=String(kw||'');
+  if(kw && all.indexOf(kw)>=0) return true;
+  var m=kw.match(/(\d+)号/); if(m && new RegExp('(^|[^0-9])'+m[1]+'号').test(all)) return true;
+  var said=''; (texts||[]).forEach(function(t){ if(!said) said=routeViaRoadFromText(t); });
+  if(said){ var sk=routeViaKeyword(said); if(sk && kw && (sk.indexOf(kw)>=0 || kw.indexOf(sk)>=0 || (kw.length>=2 && sk.slice(0,2)===kw.slice(0,2)))) return true; }
+  return kw.length>=2 && all.indexOf(kw.slice(0,2))>=0 && /経由|通って|通る|使って/.test(all);
+}
+// G: 直前に開始した案内を控える
+function liveNoteStart(name, via){
+  STATE._liveLastStart={at:Date.now(), name:String(name||''), via:String(via||'')};
+}
 var VIA_NOCONFIRM_TELL_MIN=10;       // 通常よりこの分数以上長い時だけ「通常より約N分長くなります」と伝える
 var VIA_NOCONFIRM_KEEP_MS=10*60*1000; // 確認なしで経由案内を始めてから、この間の set_destination（同じ行き先）は経由を捨てない
 var ROUTE_VIA_NOCFM=null;            // 確認なしで経由ルートを始めた記録 {at, lat, lng, kw}
@@ -4815,9 +4878,14 @@ function _viaTxtUserTexts(){
 }
 // plan_route_via の結果を受けて、確認なしで案内を始める。始めない時は null（従来どおり結果をAIへ返す）
 //   戻り値 {res: AIへ返す結果, run: 案内開始の処理}
-function routeViaNoConfirm(res, dest, how){
+function routeViaNoConfirm(res, dest, how, userTexts){
   if(!VIA_NOCONFIRM_ENABLE || !res || res.ok===false) return null;
   var kw=routeViaKeyword(res.road||'');
+  // ★D: ユーザーが道路を言っていない（雑音・AIの思い込み）時は確認なしで始めない（従来どおりAIが確認する）
+  if(LIVE_CONFIRM_FIX_ENABLE && userTexts && !liveUserSaidRoad(kw, userTexts, !!(dest&&dest.cand&&dest.cand.isHome))){
+    try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:res.via_min, adopt:0, why:'notsaid', how:how, u:liveNorm(userTexts.join('/')).slice(0,20)});}catch(e){}
+    return null;
+  }
   if(res.uses_road){
     var ap=routeViaApply();
     if(!ap.ok){ try{_navLog('via-nocfm',{kw:kw, nm:res.normal_min, vm:res.via_min, adopt:0, why:'apply', how:how});}catch(e){} return null; }
@@ -4840,7 +4908,7 @@ function routeViaNoConfirm(res, dest, how){
           run:function(){
             STATE.routeVia=null; ROUTE_VIA_NOCFM=null;
             STATE._viaNoCfmMsg={at:Date.now(), fail:fail};
-            if(c.isHome){ liveStop('action'); goHomeNav({geo:{lat:c.lat, lng:c.lng, addr:c.addr}, keepPref:true}); return; }
+            if(c.isHome){ liveStop('action'); liveNoteStart('自宅',''); goHomeNav({geo:{lat:c.lat, lng:c.lng, addr:c.addr}, keepPref:true}); return; }
             liveExecutePlace(c, false);
           }};
 }
@@ -4851,6 +4919,7 @@ function viaNoCfmKeep(c, texts, how){
   if(!VIA_NOCONFIRM_ENABLE || !r || !c || Date.now()-r.at>VIA_NOCONFIRM_KEEP_MS || !STATE.routeVia) return false;
   if(_liveDistM(r.lat,r.lng,c.lat,c.lng)>=ROUTE_VIA_DEST_MATCH_M) return false;
   var u=viaRevertUtterance(texts);
+  if(!u && LIVE_CONFIRM_FIX_ENABLE && texts && texts[0] && liveIsDeny(texts[0])) u=liveNorm(texts[0]); // ★「違う」「いいえ」も戻す
   if(u){ try{_navLog('via-revert',{kw:r.kw, u:u.slice(0,30), how:how});}catch(e){} ROUTE_VIA_NOCFM=null; return false; }
   try{_navLog('via-nocfm',{kw:r.kw, adopt:1, why:'keep-setdest', how:how});}catch(e){}
   return true;
@@ -4918,6 +4987,10 @@ function liveSystemPrompt(){
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
    +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
+   +(LIVE_CONFIRM_FIX_ENABLE
+     ?'2d. 「違う」「いいえ」「そこじゃない」と言われたら決めない。次の候補を1件だけ提案し、無ければ行き先をもう一度聞く。確認の途中でも、ユーザーが別の行き先や道路を言い直したら、前の候補は捨ててその言葉で search_places / plan_route_via をやり直す。\n'
+      +'2e. 現在の状況に「直前に開始した案内」がある時に「違う」「◯◯じゃない」と言われたら、何が違うか短く聞き、正しい行き先・道路で設定し直す（行き先を言われたら search_places から）。\n'
+     :'')
    +(VIA_NOCONFIRM_ENABLE
      ?'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の started が true なら、アプリが既に案内を始めている。遠回りでも「通常ルートにしますか」「よろしいですか」と聞き返さず、apply_route_plan や set_destination も呼ばない。通常ルートに戻すのは、ユーザーが「普通の道で」「早い方で」「通常ルートで」とはっきり言った時だけ（set_destination）。「いい」「うん」だけでは戻さない。\n'
      :'2b. 「◯◯道路を通って」「◯◯経由で」など通る道路を指定されたら、同じ発言に行き先があれば plan_route_via(road, destination=行き先の名前) を呼ぶ（アプリが検索する。search_places 済みなら candidate_id）。結果の destination（正式名称）と地域も伝える。結果の距離・時間（通常ルートとの差）を短く伝えて「このルートでよろしいですか？」と聞き、同意したら apply_route_plan。far が true なら大きな遠回りだと伝えて通常ルートを勧める（同意なら set_destination）。uses_road が false なら、その道路を通るルートが見つからないと伝えて通常ルートにするか聞く（同意なら set_destination）。\n')
@@ -4949,6 +5022,7 @@ function liveContextText(){
   t+='\n目的地: '+(STATE._resumeMainPending?STATE._resumeMainPending.name:(STATE._waypointMainDestName||STATE.currentDest||'なし'));
   if(STATE._waypointMainDest) t+='\n寄り道中の経由地: '+(STATE.currentDest||'');
   if(STATE.routeVia) t+='\n指定した経由道路: '+STATE.routeVia.road;
+  try{ var _ls=STATE._liveLastStart; if(LIVE_CONFIRM_FIX_ENABLE && _ls && Date.now()-_ls.at<LIVE_LAST_START_MS) t+='\n直前に開始した案内: '+_ls.name+(_ls.via?('（'+_ls.via+'経由）'):'')+'（'+Math.max(1,Math.round((Date.now()-_ls.at)/60000))+'分前・アプリが開始）'; }catch(e){} // ★G
   if(STATE.routePref&&STATE.routePref.general) t+='\nルートの種類: 一般道路（高速・有料道路を使わない）';
   t+='\n自宅登録: '+(s.homeAddr?'あり':'なし');
   t+='\n電話帳: '+(pb.length?pb.map(function(p){return p.name;}).join('、'):'なし');
@@ -4985,6 +5059,7 @@ function liveHandleToolCalls(calls){
       case 'set_destination':
       case 'add_waypoint':
         var c=liveFindCand(args.candidate_id);
+        if(!c) c=liveCandFallback(args.candidate_id, fc.name); // ★A: 候補番号が合わない時の救済
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
         // ★道路の指定（「国道42号線を経由して」等）があるのに経由ルートを確かめずに決めようとしたら、先に plan_route_via をさせる
         if(fc.name==='set_destination' && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){
@@ -5009,11 +5084,17 @@ function liveHandleToolCalls(calls){
         finalAction=function(){ liveExecutePlace(c, fc.name==='add_waypoint'); };
         return;
       case 'plan_route_via':
+        // ★D: ユーザーが何も言っていない（雑音・こだま）のに経由ルートを決めようとしたら止める
+        if(LIVE_CONFIRM_FIX_ENABLE && (!LIVE._userHeardAt || Date.now()-LIVE._userHeardAt>60000)){
+          try{_navLog('live-fc-block',{n:'plan_route_via', r:String(args.road||'').slice(0,12)});}catch(e){}
+          reply({ok:false, error:'ユーザーはまだ何も話していません（雑音か、あなた自身の声のこだまです）。推測で決めず、何も言わずにユーザーの発話を待ってください'});
+          return;
+        }
         pendingAsync++;
         routeViaResolveDest(args, function(dest, err){
           if(!dest){ reply({ok:false, error:err}); if(--pendingAsync===0) done(); return; }
           routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){
-            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'live'); }catch(e){ nc=null; }
+            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'live', _viaLiveUserTexts()); }catch(e){ nc=null; }
             if(nc){ reply(nc.res); finalAction=nc.run; } else reply(res); // ★確認せずに案内を開始（VIA_NOCONFIRM）
             if(--pendingAsync===0) done();
           });
@@ -5030,7 +5111,7 @@ function liveHandleToolCalls(calls){
       case 'navigate_home':
         reply({ok:true});
         var _gh=!!args.general_road || liveUserSaidGeneral();
-        finalAction=function(){ liveStop('action'); try{ goHomeNav({general:_gh}); }catch(e){} };
+        finalAction=function(){ liveStop('action'); try{ liveNoteStart('自宅',''); }catch(e){} try{ goHomeNav({general:_gh}); }catch(e){} };
         return;
       case 'change_route_type':
         var ct=routeChangeType(!!args.general_road);
@@ -5111,6 +5192,7 @@ function _liveBearing(a1,o1,a2,o2){
 function liveSearchPlaces(query, nearby, cb){
   if(!query){ cb({ok:false, error:'検索語が空です'}); return; }
   var finish=function(list, la, ln){
+    if(LIVE_CONFIRM_FIX_ENABLE){ LIVE._confirm=null; LIVE._denied=[]; } // ★F: 新しく検索したら前の確認は捨てる（言い直し）
     if(!list||!list.length){ LIVE.cands=[]; cb({ok:true, count:0, candidates:[], note:'見つかりませんでした'}); return; }
     var head=(typeof STATE.currentHeading==='number' && (STATE.navActive||STATE.navStarted))?STATE.currentHeading:null;
     list.forEach(function(c){
@@ -5172,6 +5254,7 @@ function liveSearchPlaces(query, nearby, cb){
 
 // 確定した候補を実行: マイクを切断 → 目的地欄に反映 → 案内を自動開始
 function liveExecutePlace(c, isWaypoint){
+  try{ liveNoteStart(c&&c.name, STATE.routeVia?STATE.routeVia.kw:''); }catch(e){} // ★G: 直前に開始した案内
   liveStop('action');
   try{ var di=document.getElementById('dest-input'); if(di && !isWaypoint) di.value=c.name; }catch(e){}
   // ★ホーム画面(#app表示中)かどうかは画面で判定する。前回の走行の状態フラグが残っていると、
@@ -5459,6 +5542,7 @@ function routeViaPlan(dest, road, viaNames, cb){
 function routeViaResolveDest(args, cb){
   if(args.candidate_id!==undefined && args.candidate_id!==null && args.candidate_id!==''){
     var c=liveFindCand(args.candidate_id);
+    if(!c) c=liveCandFallback(args.candidate_id, 'plan_route_via'); // ★A
     if(!c){ cb(null,'その候補はありません。先に search_places で行き先を検索してください'); return; }
     cb({lat:c.lat, lng:c.lng, name:c.name, cand:c}); return;
   }
@@ -5499,7 +5583,7 @@ function routeViaApply(){
   try{_navLog('via-apply',{kw:p.kw, n:p.points.length});}catch(e){}
   var msg=p.kw+'経由のルートに変更します。';
   return {ok:true, plan:p, run:function(){
-    if(p.cand && p.cand.isHome){ goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
+    if(p.cand && p.cand.isHome){ try{ liveNoteStart('自宅', p.kw); }catch(e){} goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
     if(p.cand){ liveExecutePlace(p.cand, false); return; }
     liveStop('action');
     // 寄り道中・寄り道後の一時停止中: 最終目的地へ戻る時に経由ルートを使う
@@ -5644,12 +5728,14 @@ function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
 //   条件: 質問で終わる／ユーザーが話した後／検索候補か経由ルート案がある／確認の言い回し
 function liveIsConfirmAsk(t){
   t=String(t||'');
-  if(!_txtIsQuestion(t)) return false;
-  if(!LIVE._userHeardAt) return false;
+  var q=_txtIsQuestion(t) || (LIVE_CONFIRM_FIX_ENABLE && _liveEndsWithAsk(t)); // ★C: 文字起こしが「。」で終わっても確認の言い回しなら質問
   var hasCand=(LIVE.cands&&LIVE.cands.length>0)||!!ROUTE_VIA_PLAN;
-  if(!hasCand) return false;
-  return /よろしい|いいですか|良いですか|でいい|ですね|しますか|しましょうか|でしょうか|ますか|ですか/.test(t);
+  var ok=q && !!LIVE._userHeardAt && hasCand && /よろしい|いいですか|良いですか|でいい|ですね|しますか|しましょうか|でしょうか|ますか|ですか/.test(t);
+  try{ if(LIVE_CONFIRM_FIX_ENABLE && (hasCand || q)) _navLog('yes-btn',{s:ok?1:0, q:q?1:0, h:LIVE._userHeardAt?1:0, c:hasCand?1:0, t:String(t).slice(-14)}); }catch(e){}
+  return ok;
 }
+// 確認の言い回しで終わるか（「よろしいでしょうか。」「こちらですか」等。句点・空白・括弧は無視）
+function _liveEndsWithAsk(t){ return /(よろしい(です|でしょう)?か|いいですか|良いですか|でいいですか|でよろしいですか|しますか|しましょうか|でしょうか|ますか|ですか|ですね|いかがですか)[。．.、\s」』）)…]*$/.test(String(t||'')); }
 function _txtIsQuestion(t){ return /[？?]\s*[」』）)]?\s*$/.test(String(t||'')); }
 
 // 入力窓にAIの返事を表示（ask=true で「はい」ボタン、dim=true は状態表示の薄い文字）
@@ -5723,6 +5809,7 @@ function liveConfirmText(q){
   var cs=LIVE.cands||[], c=null, qn=liveNorm(q);
   cs.forEach(function(x){ if(!c && x.name && qn.indexOf(liveNorm(x.name))>=0) c=x; });
   if(!c && cs.length===1) c=cs[0];
+  if(c && LIVE_CONFIRM_FIX_ENABLE && (LIVE._denied||[]).indexOf(c)>=0 && qn.indexOf(liveNorm(c.name))<0) c=null; // ★E: 否定された候補は、AIが名前を言い直した時だけ
   if(!c) return '';
   LIVE._confirm={cand:c};
   return c.name+(c.city?('（'+c.city+'）'):'')+'でよろしいですか？';
@@ -5767,6 +5854,7 @@ function liveYesDirect(){
   cs.forEach(function(x){ if(!c && x.name && qn.indexOf(liveNorm(x.name))>=0) c=x; });
   if(!c){ cs.forEach(function(x){ var core=liveNorm(String(x.name||'').replace(/株式会社|有限会社|\(株\)|（株）/g,'')).slice(0,6); if(!c && core.length>=2 && qn.indexOf(core)>=0) c=x; }); }
   if(!c && cs.length===1) c=cs[0];
+  if(c && LIVE_CONFIRM_FIX_ENABLE && (LIVE._denied||[]).indexOf(c)>=0 && qn.indexOf(liveNorm(c.name))<0) c=null; // ★E: 否定された候補は決めない（AIに任せる）
   if(!c) return false;
   // 道路の指定があるのに経由ルートを確かめていない時は、AIに任せる（勝手に通常ルートにしない）
   var rd=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd) rd=routeViaRoadFromText(x.t||''); }); }catch(e){}
@@ -5805,6 +5893,7 @@ function txtSystemPrompt(){
    +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索し、候補を1件だけ「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
    +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
+   +(LIVE_CONFIRM_FIX_ENABLE?'3b. 確認の途中でも別の行き先や道路を入力されたら、前の候補は捨ててその言葉で検索し直す。\n':'')
    +'4. 家・自宅に帰りたい時は navigate_home（確認不要）。「京奈和道路経由で家に帰りたい」のように道路の指定があれば plan_route_via(to_home=true) を使う。\n'
    +'4c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける（候補を確かめる時に「一般道路で」と添える）。\n'
    +(VIA_NOCONFIRM_ENABLE
@@ -5866,6 +5955,7 @@ function txtStep(seq, depth){
         liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ reply(res); if(--pending===0) finish(); });
       } else if(fc.name==='set_destination'){
         var c=liveFindCand(args.candidate_id);
+        if(!c) c=liveCandFallback(args.candidate_id, fc.name); // ★A: 候補番号が合わない時の救済
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
         if(Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){ // ★道路の指定があるのに経由ルートを確かめていない
           var _rdT=''; TXT.history.forEach(function(h){ if(h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && !routePrefFromText(h.parts[0].text)){ var x=routeViaRoadFromText(h.parts[0].text); if(x) _rdT=x; } });
@@ -5884,7 +5974,7 @@ function txtStep(seq, depth){
         routeViaResolveDest(args, function(dest, err){
           if(!dest){ reply({ok:false, error:err}); if(--pending===0) finish(); return; }
           routeViaPlan(dest, String(args.road||''), args.via_points||[], function(res){
-            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'txt'); }catch(e){ nc=null; }
+            var nc=null; try{ nc=routeViaNoConfirm(res, dest, 'txt', _viaTxtUserTexts()); }catch(e){ nc=null; }
             if(nc){ reply(nc.res); var _run=nc.run; finalAction=function(){ homeAnswerClear(); _run(); }; } else reply(res); // ★確認せずに案内を開始（VIA_NOCONFIRM）
             if(--pending===0) finish();
           });
