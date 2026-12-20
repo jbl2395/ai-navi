@@ -4402,7 +4402,7 @@ function liveStart(isNav){
   LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
   LIVE.transcript=[]; LIVE._outText=''; LIVE._homeTapShown=false; LIVE._userHeardAt=0; LIVE._aiAudioUntil=0; LIVE._noiseRms=null;
   if(!isNav){ TXT.history=[]; TXT.seq++; TXT.busy=false; } // 文字の会話は新しい音声会話で仕切り直す
-  LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
+  LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now(); LIVE._candPickWait=false;
   LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
   liveUiOn();
   try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
@@ -4557,7 +4557,7 @@ function liveOnMessage(txt){
   if(sc.inputTranscription && sc.inputTranscription.text){
     LIVE.lastActivity=Date.now();
     LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
-    if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2) LIVE._userHeardAt=Date.now(); // ユーザーが実際に話した
+    if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2){ LIVE._userHeardAt=Date.now(); LIVE._candPickWait=false; } // ユーザーが実際に話した（候補を選ぶ待ちも終わり）
     try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
@@ -4631,7 +4631,8 @@ function liveOnReady(){
     var now=Date.now();
     if(livePlaybackBusy()) LIVE.lastActivity=now; // AIが話している間は無音扱いにしない
     if(now-LIVE.startedAt>LIVE_MAX_SESSION_MS){ liveStop('max'); return; }
-    if(now-LIVE.lastActivity>idleMs){ liveStop('idle'); }
+    var _lim=LIVE._candPickWait?Math.max(idleMs, CAND_PICK_IDLE_MS):idleMs; // ★候補を選ぶ間は60秒
+    if(now-LIVE.lastActivity>_lim){ try{_navLog('live-idle',{ms:_lim});}catch(e){} liveStop('idle'); }
   }, 1000);
   // 最初の一言（アプリから促す）
   var greet=LIVE.isNav
@@ -4905,6 +4906,7 @@ function candListEl(){
 }
 // ★候補が2件以上の時の発話「候補は〇件あります。選択してください。」
 var CAND_SAY_ENABLE=true;
+var CAND_PICK_IDLE_MS=60*1000; // ★候補を選ぶ間は無音切断までの時間を60秒に（設定の秒数の方が長ければそちら）
 function candSayText(n){ return '候補は'+n+'件あります。選択してください。'; }
 function candListShown(){ var el=document.getElementById('cand-list'); return !!(el && el.classList.contains('show') && el.children.length>=CAND_LIST_MIN); }
 // 検索結果に「どう話すか」を付ける（ホーム画面＝一覧から選ぶ／案内中＝声で選ぶ）
@@ -4918,6 +4920,7 @@ function candSayAttach(res, nav){
     res.say='候補は'+res.count+'件あります。';
     res.instruction='運転中で画面を見られないので、まず「'+res.say+'」と言い、続けて「1番、〇〇、1.2キロ。2番、△△、…」のように番号・名前・距離を全部（'+res.count+'件）短く読み上げ、最後に「何番にしますか？」と聞いてください。番号か名前で答えたら、その candidate_id で add_waypoint（目的地の変更なら set_destination）。';
   }
+  try{ if(LIVE.active){ LIVE._candPickWait=true; LIVE.lastActivity=Date.now(); } }catch(e){} // ★選ぶ間は60秒待つ
   try{_navLog('cand-say',{n:res.count, nav:nav?1:0});}catch(e){}
   return res;
 }
