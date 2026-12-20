@@ -66,6 +66,15 @@ html,body{
 #ai-answer-txt.dim{color:rgba(255,255,255,0.45);}
 #yes-btn{display:none;flex:1;min-height:56px;border-radius:14px;background:rgba(0,200,120,0.25);border:1.5px solid rgba(0,230,140,0.7);color:#fff;font-size:22px;font-weight:700;letter-spacing:0.2em;cursor:pointer;touch-action:manipulation;box-shadow:0 0 18px rgba(0,230,140,0.18);}
 #yes-btn.show{display:block;}
+/* ★LIVE_SEARCH: ホーム画面の候補一覧（タップでそこへ案内）／マイクの文字起こし */
+#cand-list{display:none;flex-direction:column;gap:6px;margin:0 0 10px;max-height:42vh;overflow-y:auto;-webkit-overflow-scrolling:touch;}
+#cand-list.show{display:flex;}
+.cand-row{display:flex;align-items:center;gap:10px;min-height:50px;padding:8px 12px;border-radius:12px;background:rgba(10,20,40,0.78);border:1px solid rgba(0,200,255,0.4);color:#fff;text-align:left;font-size:15px;cursor:pointer;touch-action:manipulation;font-family:inherit;}
+.cand-row:active{background:rgba(0,180,255,0.28);transform:scale(0.98);}
+.cand-no{flex-shrink:0;width:26px;height:26px;border-radius:50%;background:rgba(0,200,255,0.28);display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;}
+.cand-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cand-meta{flex-shrink:0;font-size:12px;color:rgba(160,230,255,0.9);text-align:right;line-height:1.3;}
+#ai-answer-txt.user{color:rgba(255,255,255,0.85);}
 #yes-btn:active{transform:scale(0.92);background:rgba(0,200,120,0.45);}
 #dest-input::placeholder{color:rgba(255,255,255,0.28);}
 #send-btn{width:40px;height:40px;border-radius:50%;background:rgba(0,180,255,0.2);border:1.5px solid rgba(0,200,255,0.55);display:none;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;transition:all 0.2s;touch-action:manipulation;}
@@ -4549,6 +4558,7 @@ function liveOnMessage(txt){
     LIVE.lastActivity=Date.now();
     LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
     if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2) LIVE._userHeardAt=Date.now(); // ユーザーが実際に話した
+    try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
     LIVE.lastActivity=Date.now();
@@ -4580,6 +4590,11 @@ function liveOnMessage(txt){
     try{ if(LIVE_CONFIRM_FIX_ENABLE && LIVE.active && !LIVE.isNav && LIVE._confirm && liveIsYesOnly(LIVE.userText)){
       _navLog('live-yes',{how:'voice', u:liveNorm(LIVE.userText).slice(0,10)});
       if(liveYesDirect()){ LIVE._outText=''; LIVE.userText=''; return; }
+    } }catch(e){}
+    // ★M: 「〇〇にして」「2番目」「一番近いところ」→ アプリでその候補に決める（案内中は寄り道）
+    try{ if(LIVE_SEARCH_ENABLE && LIVE.active && LIVE.userText && LIVE._candsAt && Date.now()-LIVE._candsAt<CAND_PICK_TTL_MS){
+      var _pk=candPickFromText(LIVE.userText, true);
+      if(_pk && candExecutePick(_pk.c, 'voice', _pk.why)){ LIVE._outText=''; LIVE.userText=''; return; }
     } }catch(e){}
     // ホーム画面: AIが質問で終えたら「はい」ボタンを出す
     if(!LIVE.isNav && LIVE._outText){
@@ -4812,6 +4827,142 @@ var VIA_NOCONFIRM_ENABLE=true;
 //   false で従来の動作に戻る
 // ============================================================
 var LIVE_CONFIRM_FIX_ENABLE=true;
+// ============================================================
+// ★なんでも検索・候補の一覧・「〇〇にして」（LIVE_SEARCH）
+//   L. ホーム画面: 検索したら入力窓の上に候補を最大5件並べる（名前・★評価・距離・営業中）。タップでそこへ案内
+//   M. 「〇〇にして」「2番目」「一番近いところ」→ アプリでその候補に決める（AIの候補番号が合わない時も名前で救済）
+//   N. 案内中: 一覧は出さず、AIが声で3件まで提案。「〇〇にして」で寄り道（「目的地を〇〇に」なら目的地を変更）
+//   O. ホーム画面: マイクで話している間は自分の言葉を入力窓に出し、AIが話し始めたらAIの返事に切り替える
+//   P. 「近く」「周辺」等 → 必ず近くで探す（5km以内。無ければ15kmまで広げて探し直す）
+//   Q. 「評価の高い」「人気の」→ 評価順、「今開いてる」「営業中」→ 営業中だけ
+//   false で従来の動作に戻る
+// ============================================================
+var LIVE_SEARCH_ENABLE=true;
+var SEARCH_NEAR_M=5000, SEARCH_WIDE_M=15000;
+var CAND_LIST_MAX=5, CAND_LIST_MIN=2;        // 一覧は2件以上の時だけ（1件なら従来どおり「はい」で確認）
+var CAND_PICK_TTL_MS=5*60*1000;             // 検索からこの間は「〇〇にして」で選べる
+var SEARCH_NEAR_RE=/近く|周辺|この辺|この近|最寄|付近|近場|そば|近所/;
+var SEARCH_RATING_RE=/評価|人気|口コミ|くちコミ|評判|おすすめ|オススメ|有名/;
+var SEARCH_OPEN_RE=/今(開|あ|空|や)いて|今やって|営業中|開いてる|あいてる|やってる/;
+var SEARCH_STRIP_RE=/(この)?(近く|周辺|付近|近場|辺り|あたり|そば|近所)(の|にある|で)?|最寄り?の?|(評価|口コミ|くちコミ|評判)(の|が)?(高い|良い|いい)|人気(の|がある)?|おすすめの?|オススメの?|(今)?(開いて|あいて|空いて|やって)(いる|る)の?|営業中の?/g;
+function searchIntent(q, u){
+  var all=String(q||'')+' '+String(u||'');
+  var o={near:SEARCH_NEAR_RE.test(all), rating:SEARCH_RATING_RE.test(all), open:SEARCH_OPEN_RE.test(all)};
+  var st=String(q||'').replace(SEARCH_STRIP_RE,'').replace(/^[\s　のをでに]+|[\s　]+$/g,'');
+  o.query=st.length?st:String(q||'');
+  return o;
+}
+function _searchRateScore(c){ var r=(typeof c.rating==='number')?c.rating:0, n=c.reviews||0; return r-(n>=10?0:(n>=3?0.3:1)); }
+var _CAND_KANJI_NUM={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9};
+var CAND_PICK_INTENT_RE=/(に変えて|に変更|へ変えて|にして|にする|にします|にしよう|でお願い|でいい|がいい|に行きたい|に行く|へ行きたい|へ行く|を案内|に案内|まで案内|まで行って|に決め|に寄って|へ寄って|に寄りたい|で行こう|で$)/;
+// 発話・入力から候補を選ぶ。{c, why} か null。needIntent=true なら「にして」等か順番の言い方が要る
+function candPickFromText(t, needIntent){
+  var cs=LIVE.cands||[]; if(!LIVE_SEARCH_ENABLE || !cs.length || !t) return null;
+  if(liveIsDeny(t)) return null;
+  var u=liveNorm(t).replace(/[０-９]/g,function(ch){ return String.fromCharCode(ch.charCodeAt(0)-0xFEE0); });
+  if(!u) return null;
+  var pick=function(fn){ var b=null; cs.forEach(function(c){ if(!b || fn(c,b)) b=c; }); return b; };
+  if(/一番近い|いちばん近い|最寄り|近い方|近いほう|近いところ|近い所|近い店/.test(u)){ var cn=pick(function(c,b){ return (c.distM||1e12)<(b.distM||1e12); }); if(cn) return {c:cn, why:'nearest'}; }
+  if(/一番評価|評価が一番|一番人気|評価の高い方|評価の高いほう|評価が高い方/.test(u)){ var cr=pick(function(c,b){ return _searchRateScore(c)>_searchRateScore(b); }); if(cr) return {c:cr, why:'rating'}; }
+  var m=u.match(/([1-9一二三四五六七八九])(番目|つ目|個目|件目|番の|番に|番で|番$)/);
+  if(m){ var k=/[1-9]/.test(m[1])?parseInt(m[1],10):_CAND_KANJI_NUM[m[1]]; if(k>=1 && k<=cs.length) return {c:cs[k-1], why:'no'+k}; }
+  if(/^(最初|はじめ|初め)の/.test(u)) return {c:cs[0], why:'first'};
+  if(/^最後の/.test(u)) return {c:cs[cs.length-1], why:'last'};
+  var im=u.match(CAND_PICK_INTENT_RE);
+  if(needIntent && !im) return null;
+  var tg=(im?u.slice(0, im.index):u).replace(/^.*(目的地|行き先|行先)(を|は)/,'').replace(/^(じゃあ|じゃ|それなら|では|やっぱり|やっぱ|えっと|えと|あの|その|なら|うん|はい)+/,'').replace(/(の方|のほう|の店|さん|って店|というところ|ってところ)$/,'');
+  if(tg.length<2) return null;
+  var qn=liveNorm(LIVE._candsQuery||''); if(qn && (qn.indexOf(tg)>=0 || tg.indexOf(qn)>=0)) return null; // 「ラーメンにして」等、検索語と同じ一般的な言葉では決めない
+  var hits=cs.filter(function(c){
+    var n=liveNorm(String(c.name||'').replace(/株式会社|有限会社|\(株\)|（株）/g,'')); var core=n.slice(0, Math.min(6, n.length));
+    return n.indexOf(tg)>=0 || (core.length>=2 && tg.indexOf(core)>=0);
+  });
+  return hits.length===1?{c:hits[0], why:'name'}:null;
+}
+// 選んだ候補で案内する。案内中（マイク）は寄り道、「目的地」と言えば目的地を変更
+function candExecutePick(c, how, why){
+  try{_navLog('cand-pick',{n:String(c.name||'').slice(0,16), how:how, why:why||''});}catch(e){}
+  candListHide();
+  var inNav=!!(STATE.navStarted||STATE.navActive||STATE.navPaused);
+  if(LIVE.active && LIVE.isNav && inNav){
+    var toDest=/目的地/.test(LIVE.userText||'') || !STATE.currentDestGeo;
+    if(toDest) STATE.routeVia=null;
+    liveExecutePlace(c, !toDest);
+    return true;
+  }
+  if(LIVE.active && !LIVE.isNav){ LIVE._confirm={cand:c}; return !!liveYesDirect(); }
+  STATE.routeVia=null;
+  try{ setRoutePref((TXT.history||[]).some(function(h){ return h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && routePrefFromText(h.parts[0].text); })); }catch(e){}
+  try{ homeAnswerClear(); }catch(e){}
+  liveExecutePlace(c, false);
+  return true;
+}
+// L: ホーム画面の候補一覧
+function candListEl(){
+  var el=document.getElementById('cand-list'); if(el) return el;
+  var row=document.getElementById('input-row'); if(!row || !row.parentNode) return null;
+  el=document.createElement('div'); el.id='cand-list'; row.parentNode.insertBefore(el, row); return el;
+}
+function candListHide(){ var el=document.getElementById('cand-list'); if(el){ el.classList.remove('show'); el.innerHTML=''; } if(STATE._candListTimer){ clearTimeout(STATE._candListTimer); STATE._candListTimer=null; } }
+function candListShow(how){
+  if(!LIVE_SEARCH_ENABLE) return;
+  var app=document.getElementById('app'); if(!app || app.style.display==='none') return;
+  if(LIVE.active && LIVE.isNav) return;
+  var cs=(LIVE.cands||[]).slice(0, CAND_LIST_MAX);
+  if(cs.length<CAND_LIST_MIN){ candListHide(); return; }
+  var el=candListEl(); if(!el) return;
+  el.innerHTML='';
+  cs.forEach(function(c){
+    var b=document.createElement('button'); b.type='button'; b.className='cand-row';
+    b.innerHTML='<span class="cand-no"></span><span class="cand-nm"></span><span class="cand-meta"></span>';
+    b.querySelector('.cand-no').textContent=String(c.id);
+    b.querySelector('.cand-nm').textContent=c.name||'';
+    var meta=[];
+    if(typeof c.rating==='number') meta.push('★'+c.rating.toFixed(1));
+    if(typeof c.distM==='number') meta.push(c.distM<1000?(Math.round(c.distM/10)*10+'m'):((Math.round(c.distM/100)/10)+'km'));
+    var m2=(c.open===true)?'営業中':((c.open===false)?'時間外':'');
+    b.querySelector('.cand-meta').innerHTML=''; var m1=document.createElement('div'); m1.textContent=meta.join(' ');
+    b.querySelector('.cand-meta').appendChild(m1);
+    if(m2){ var d2=document.createElement('div'); d2.textContent=m2; b.querySelector('.cand-meta').appendChild(d2); }
+    b.onclick=function(){ candListPick(c.id); };
+    el.appendChild(b);
+  });
+  el.classList.add('show');
+  if(STATE._candListTimer) clearTimeout(STATE._candListTimer);
+  STATE._candListTimer=setTimeout(candListHide, CAND_PICK_TTL_MS);
+  try{_navLog('cand-list',{n:cs.length, how:how});}catch(e){}
+}
+function candListPick(id){
+  var c=liveFindCand(id); if(!c) return;
+  if(LIVE.active){ try{ LIVE.lastActivity=Date.now(); LIVE.transcript.push({r:'user', t:c.name+'にして'}); }catch(e){} }
+  if(candExecutePick(c, 'tap', 'list')) return;
+  try{ LIVE.ws.send(JSON.stringify({realtimeInput:{text:c.name+'にして'}})); }catch(e){} // 決められない時（道路の指定がある等）はAIに伝える
+}
+// O: ホーム画面の入力窓に、マイクで話している言葉を出す（「はい」ボタンの表示は変えない）
+function homeShowUserText(t){
+  var box=document.getElementById('input-box'), tx=document.getElementById('ai-answer-txt'); if(!box || !tx) return;
+  tx.textContent='🎤 '+String(t||'').trim(); tx.classList.remove('dim'); tx.classList.add('user'); box.classList.add('answer');
+  try{ for(var fs=15; fs>=11; fs--){ tx.style.fontSize=fs+'px'; if(tx.scrollHeight<=Math.ceil(fs*1.35*2)+1) break; } tx.scrollTop=tx.scrollHeight; }catch(e){}
+}
+// ★R: 文字入力でも Google 検索（営業時間・天気・会社の正式名称や住所など）
+var TXT_WEBSEARCH_ENABLE=true;
+var TXT_EXTRA_TOOLS=[{name:'web_search',
+  description:'営業時間・定休日・天気・ニュース・料金など最新の情報や、search_places で見つからない会社名・施設名の正式名称や住所を Google 検索で調べる。結果の answer を使って答えるか、正式名称・住所で search_places し直す',
+  parameters:{type:'object', properties:{query:{type:'string', description:'調べる内容（例:「一蘭 和歌山店 営業時間」「ノーリツプレシジョン 本社 住所」）'}}, required:['query']}}];
+function txtWebSearch(q, cb){
+  var key=STATE.geminiApiKey||loadSt().geminiKey||''; var t0=Date.now();
+  if(!key || !q){ cb({ok:false, error:'検索できません'}); return; }
+  var loc=STATE.lastLat?('（現在地: '+STATE.lastLat.toFixed(4)+', '+STATE.lastLng.toFixed(4)+'）'):'';
+  fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key='+key,{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({contents:[{role:'user', parts:[{text:String(q)+loc+'\n日本語で、要点だけを3文以内で答えてください。'}]}], tools:[{googleSearch:{}}], generationConfig:{temperature:0.2}})
+  }).then(function(r){ return r.json(); }).then(function(d){
+    var parts=(d&&d.candidates&&d.candidates[0]&&d.candidates[0].content&&d.candidates[0].content.parts)||[], a='';
+    parts.forEach(function(p){ if(p.text && !p.thought) a+=p.text; });
+    try{_navLog('txt-web',{q:String(q).slice(0,20), ok:a?1:0, ms:Date.now()-t0});}catch(e){}
+    cb(a?{ok:true, answer:a.trim().slice(0,600)}:{ok:false, error:(d&&d.error)?String(d.error.message||'').slice(0,60):'見つかりませんでした'});
+  }).catch(function(e){ try{_navLog('txt-web',{q:String(q).slice(0,20), ok:0, err:String(e&&e.message||e).slice(0,30)});}catch(_e){} cb({ok:false, error:'通信できませんでした'}); });
+}
 // ★マイク会話で行き先が決まったら、マイクを切った直後にアプリの声ですぐ返事をする（LIVE_ACK）
 //   以前: 「家に帰ります」→ マイクが切れ、自宅の検索・地球儀のズーム・ルート計算の数秒間が無言だった。
 //   今:   「自宅までのルートを探します。少々お待ちください。」→（案内開始）「自宅まで案内します。」
@@ -4843,6 +4994,10 @@ function liveIsDeny(t){
 // A: 候補番号が合わない時の救済
 function liveCandFallback(raw, how){
   var cs=LIVE.cands||[]; if(!LIVE_CONFIRM_FIX_ENABLE || !cs.length) return null;
+  try{ if(LIVE_SEARCH_ENABLE){ // ★M: ユーザーが言った名前・順番で救済
+    var _pf=candPickFromText(LIVE.active?LIVE.userText:(_viaTxtUserTexts().slice(-1)[0]||''), false);
+    if(_pf){ _navLog('live-fc-cand',{id:String(raw===undefined?'undef':raw).slice(0,12), how:how, fb:'user-'+_pf.why, n:cs.length}); return _pf.c; }
+  } }catch(e){}
   var c=null, why='none';
   var cf=LIVE._confirm; if(cf && cf.cand && cs.indexOf(cf.cand)>=0){ c=cf.cand; why='confirm'; }
   if(!c){
@@ -4998,6 +5153,10 @@ function liveSystemPrompt(){
    +liveSpeedInstruction()
    +'規則:\n'
    +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索し、候補を1〜2件だけ（名前と距離・方向）伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
+   +(LIVE_SEARCH_ENABLE
+     ?'1b. 「近くのラーメン屋」「評価の高いカフェ」「今開いてるガソリンスタンド」のようにジャンルで探す時は、search_places(query=ジャンル, nearby=true) で探す（「評価の高い」「今開いてる」も query に入れてよい。アプリが評価順・営業中で絞り込む）。上位3件を「1.2キロ先の〇〇、2キロ先の△△」のように名前と距離（評価があれば★も）で短く伝え「どれにしますか？」と聞く。'
+      +(nav?'案内中は画面を見られないので声だけで伝える。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で add_waypoint（寄り道）。「目的地を〇〇に変えて」なら set_destination。':'ホーム画面には候補の一覧も表示される。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で set_destination。')+'\n'
+     :'')
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
    +'2a. 「家に帰りたい」「自宅まで」等は navigate_home をすぐ呼ぶ（検索や確認は不要）。道路の指定があれば plan_route_via(to_home=true, road=…) で結果を伝えて同意を得てから apply_route_plan。\n'
    +'2c. 「一般道路で」「下道で」「有料道路を使わずに」と言われたら、set_destination / navigate_home に general_road=true を付ける。案内中に言われたら change_route_type(general_road=true)。\n'
@@ -5067,8 +5226,10 @@ function liveHandleToolCalls(calls){
         }
         pendingAsync++;
         liveSearchPlaces(String(args.query||''), (args.nearby===undefined?!!(STATE.navStarted||STATE.navActive||STATE.navPaused):!!args.nearby), function(res){
-          reply(res); if(--pendingAsync===0) done();
-        });
+          reply(res);
+          try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav) candListShow('live'); }catch(e){} // ★L: ホーム画面に候補の一覧
+          if(--pendingAsync===0) done();
+        }, {userText:LIVE.userText});
         return;
       case 'set_destination':
       case 'add_waypoint':
@@ -5203,8 +5364,16 @@ function _liveBearing(a1,o1,a2,o2){
 }
 
 // 場所検索: Places(JS API) → 失敗時 Geocoding。現在地からの距離・進行方向前後を付けて返す
-function liveSearchPlaces(query, nearby, cb){
+function liveSearchPlaces(query, nearby, cb, opts){
   if(!query){ cb({ok:false, error:'検索語が空です'}); return; }
+  // ★LIVE_SEARCH(P/Q): 「近く」「評価の高い」「今開いてる」を読み取り、検索語からは外す
+  var _si=null, _wide=false, _sNote='';
+  try{ if(LIVE_SEARCH_ENABLE){ _si=searchIntent(query, opts&&opts.userText); if(_si.near) nearby=true; query=_si.query; } }catch(e){ _si=null; }
+  if(_si){ var _cb0=cb; cb=function(r){
+    try{ if(r && r.ok){ if(_si.rating) r.sorted_by='rating'; else if(nearby) r.sorted_by='distance'; if(_si.open) r.open_only=true; if(_sNote) r.note=(r.note?r.note+'。':'')+_sNote; }
+      _navLog('search-res',{q:String(query).slice(0,16), near:nearby?1:0, rt:_si.rating?1:0, op:_si.open?1:0, wide:_wide?1:0, n:(r&&r.count)||0}); }catch(e){}
+    _cb0(r);
+  }; }
   var finish=function(list, la, ln){
     if(LIVE_CONFIRM_FIX_ENABLE){ LIVE._confirm=null; LIVE._denied=[]; } // ★F: 新しく検索したら前の確認は捨てる（言い直し）
     if(!list||!list.length){ LIVE.cands=[]; cb({ok:true, count:0, candidates:[], note:'見つかりませんでした'}); return; }
@@ -5215,6 +5384,16 @@ function liveSearchPlaces(query, nearby, cb){
         if(head!==null){ var diff=Math.abs(((_liveBearing(la,ln,c.lat,c.lng)-head)+540)%360-180); c.ahead=diff<=75; c.dirText=diff<=75?'進行方向前方':(diff>=120?'後方':'横方向'); }
       }
     });
+    // ★LIVE_SEARCH(P): 近くは5km以内、無ければ15kmまで広げて探し直す ／(Q) 営業中だけ
+    try{ if(_si){
+      if(nearby && la && ln){
+        var _lim=_wide?SEARCH_WIDE_M:SEARCH_NEAR_M;
+        var _in=list.filter(function(c){ return typeof c.distM==='number' && c.distM<=_lim; });
+        if(!_in.length && !_wide){ _wide=true; go(la, ln); return; }
+        if(_in.length) list=_in; else _sNote='近くには見つからず、少し遠い候補です';
+      }
+      if(_si.open){ var _op=list.filter(function(c){ return c.open===true; }); if(_op.length) list=_op; else _sNote=(_sNote?_sNote+'。':'')+'営業中と確認できる候補はありません'; }
+    } }catch(e){}
     if(nearby){
       // 案内中は前方を優先し、その中で近い順
       list.sort(function(a,b){
@@ -5223,14 +5402,17 @@ function liveSearchPlaces(query, nearby, cb){
         return (a.distM||1e9)-(b.distM||1e9);
       });
     }
+    try{ if(_si && _si.rating) list.sort(function(a,b){ return _searchRateScore(b)-_searchRateScore(a); }); }catch(e){} // ★LIVE_SEARCH(Q): 評価順
     list=list.slice(0,5);
     LIVE.cands=list.map(function(c,i){ c.id=i+1; return c; });
+    LIVE._candsAt=Date.now(); LIVE._candsQuery=query;
     cb({ok:true, count:LIVE.cands.length, candidates:LIVE.cands.map(function(c){
       var o={candidate_id:c.id, name:c.name, area:c.city||''};
       if(typeof c.distM==='number') o.distance_km=Math.round(c.distM/100)/10;
       if(c.dirText) o.direction=c.dirText;
       if(c.addr) o.address=String(c.addr).replace(/^日本、?\s*/,'').slice(0,60);
       if(typeof c.open==='boolean') o.open_now=c.open;
+      if(typeof c.rating==='number'){ o.rating=c.rating; if(c.reviews) o.reviews=c.reviews; } // ★LIVE_SEARCH(Q)
       return o;
     })});
   };
@@ -5245,12 +5427,13 @@ function liveSearchPlaces(query, nearby, cb){
       try{
         var svc=new google.maps.places.PlacesService(STATE.currentMap||document.createElement('div'));
         var req={query:query, region:'jp'};
-        if(la&&ln){ req.location=new google.maps.LatLng(la,ln); req.radius=nearby?5000:30000; }
+        if(la&&ln){ req.location=new google.maps.LatLng(la,ln); req.radius=nearby?(_wide?SEARCH_WIDE_M:SEARCH_NEAR_M):30000; }
         svc.textSearch(req, function(results, status){
           if(status===google.maps.places.PlacesServiceStatus.OK && results && results.length){
             finish(results.slice(0,10).map(function(p){
               var c=_chatNormPlace(p);
               try{ if(p.opening_hours && typeof p.opening_hours.open_now==='boolean') c.open=p.opening_hours.open_now; }catch(e){}
+              try{ if(typeof p.rating==='number'){ c.rating=p.rating; c.reviews=p.user_ratings_total||0; } }catch(e){} // ★LIVE_SEARCH(Q)
               return c;
             }), la, ln);
           } else {
@@ -5269,6 +5452,7 @@ function liveSearchPlaces(query, nearby, cb){
 // 確定した候補を実行: マイクを切断 → 目的地欄に反映 → 案内を自動開始
 function liveExecutePlace(c, isWaypoint){
   try{ liveNoteStart(c&&c.name, STATE.routeVia?STATE.routeVia.kw:''); }catch(e){} // ★G: 直前に開始した案内
+  try{ candListHide(); }catch(e){} // ★L
   var _ackLive=false; try{ _ackLive=!!(typeof LIVE!=='undefined' && LIVE.active); }catch(e){}
   liveStop('action');
   try{ if(_ackLive){ var _rv=STATE.routeVia; liveAck(c&&c.name, (_rv && _rv.dest && c && _liveDistM(_rv.dest.lat,_rv.dest.lng,c.lat,c.lng)<ROUTE_VIA_DEST_MATCH_M)?_rv.kw:''); } }catch(e){} // ★LIVE_ACK: すぐ返事
@@ -5747,6 +5931,7 @@ function liveIsConfirmAsk(t){
   var q=_txtIsQuestion(t) || (LIVE_CONFIRM_FIX_ENABLE && _liveEndsWithAsk(t)); // ★C: 文字起こしが「。」で終わっても確認の言い回しなら質問
   var hasCand=(LIVE.cands&&LIVE.cands.length>0)||!!ROUTE_VIA_PLAN;
   var ok=q && !!LIVE._userHeardAt && hasCand && /よろしい|いいですか|良いですか|でいい|ですね|しますか|しましょうか|でしょうか|ますか|ですか/.test(t);
+  if(ok && LIVE_SEARCH_ENABLE && /どれ|どちら|何番/.test(t) && (LIVE.cands||[]).length>1) ok=false; // ★L: 候補から選ぶ質問は一覧・名前で答える
   try{ if(LIVE_CONFIRM_FIX_ENABLE && (hasCand || q)) _navLog('yes-btn',{s:ok?1:0, q:q?1:0, h:LIVE._userHeardAt?1:0, c:hasCand?1:0, t:String(t).slice(-14)}); }catch(e){}
   return ok;
 }
@@ -5758,6 +5943,7 @@ function _txtIsQuestion(t){ return /[？?]\s*[」』）)]?\s*$/.test(String(t||'
 function homeAnswer(text, ask, dim){
   var box=document.getElementById('input-box'), tx=document.getElementById('ai-answer-txt');
   if(!box||!tx) return;
+  try{ tx.classList.remove('user'); }catch(e){} // ★O: 文字起こし表示を戻す
   tx.textContent=text||''; tx.classList.toggle('dim', !!dim);
   box.classList.add('answer');
   // 2行に収まるまで文字を小さくする（15px→11px）。それでも溢れる分は隠れる
@@ -5907,6 +6093,8 @@ function txtSystemPrompt(){
    +'返事の形: 入力窓に2行までしか表示できないので、1回の返事は30文字以内にする。前置きや箇条書きはしない。\n'
    +'規則:\n'
    +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索し、候補を1件だけ「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
+   +(LIVE_SEARCH_ENABLE?'1b. 「近くのラーメン屋」「評価の高いカフェ」のようにジャンルで探す時は search_places(query=ジャンル, nearby=true)。画面に候補の一覧が出るので「近くに◯件あります。どれにしますか？」とだけ聞く。「〇〇にして」「2番目」と言われたらその candidate_id で set_destination。\n':'')
+   +(TXT_WEBSEARCH_ENABLE?'1c. 営業時間・天気・ニュースなど最新の情報や、search_places で見つからない会社名・施設名は web_search で調べる（見つかった正式名称・住所で search_places し直す）。\n':'')
    +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
    +(LIVE_CONFIRM_FIX_ENABLE?'3b. 確認の途中でも別の行き先や道路を入力されたら、前の候補は捨ててその言葉で検索し直す。\n':'')
@@ -5921,6 +6109,11 @@ function txtSystemPrompt(){
 }
 
 function txtSubmit(text){
+  // ★M: 候補の一覧が出ている時の「〇〇にして」「2番目」はアプリで決める
+  try{ if(LIVE_SEARCH_ENABLE && !LIVE.active && LIVE._candsAt && Date.now()-LIVE._candsAt<CAND_PICK_TTL_MS){
+    var _pt=candPickFromText(text, true);
+    if(_pt){ var _di0=document.getElementById('dest-input'); if(_di0) _di0.value=''; TXT.history.push({role:'user', parts:[{text:text}]}); candExecutePick(_pt.c, 'txt', _pt.why); return; }
+  } }catch(e){}
   var key=STATE.geminiApiKey||loadSt().geminiKey||''; if(!key){ geocodeAndNavigate(text); return; }
   if(Date.now()-TXT.lastAt>TXT_RESET_MS) TXT.history=[];
   TXT.lastAt=Date.now();
@@ -5933,7 +6126,7 @@ function txtSubmit(text){
 
 function txtStep(seq, depth){
   var key=STATE.geminiApiKey||loadSt().geminiKey||'';
-  var tools=[{functionDeclarations:LIVE_TOOLS.filter(function(t){ return TXT_TOOL_NAMES.indexOf(t.name)>=0; })}];
+  var tools=[{functionDeclarations:LIVE_TOOLS.filter(function(t){ return TXT_TOOL_NAMES.indexOf(t.name)>=0; }).concat(TXT_WEBSEARCH_ENABLE?TXT_EXTRA_TOOLS:[])}]; // ★R: web_search を追加
   fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key='+key,{
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({systemInstruction:{parts:[{text:txtSystemPrompt()}]}, contents:TXT.history.slice(-16), tools:tools, generationConfig:{temperature:0.3}})
@@ -5949,7 +6142,7 @@ function txtStep(seq, depth){
       TXT.busy=false;
       if(!text){ homeAnswer((d&&d.error)?('エラー: '+String(d.error.message||'').slice(0,40)):'うまく答えられませんでした。もう一度入力してください。', false, true); return; }
       TXT.history.push({role:'model', parts:[{text:text}]});
-      homeAnswer(text.trim(), _txtIsQuestion(text.trim()));
+      homeAnswer(text.trim(), _txtIsQuestion(text.trim()) && !(LIVE_SEARCH_ENABLE && /どれ|どちら|何番/.test(text) && (LIVE.cands||[]).length>1)); // ★L: 「どれにしますか」は一覧から選ぶので「はい」は出さない
       return;
     }
     // 関数呼び出し: モデルの返答はそのまま履歴に残す（思考の署名を保つため）
@@ -5968,7 +6161,7 @@ function txtStep(seq, depth){
       if(fc.name==='search_places'){
         pending++;
         homeAnswer('「'+String(args.query||'').slice(0,20)+'」を探しています…', false, true);
-        liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ reply(res); if(--pending===0) finish(); });
+        liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ reply(res); try{ if(LIVE_SEARCH_ENABLE) candListShow('txt'); }catch(e){} if(--pending===0) finish(); }, {userText:_viaTxtUserTexts().slice(-1)[0]||''}); // ★L/P/Q
       } else if(fc.name==='set_destination'){
         var c=liveFindCand(args.candidate_id);
         if(!c) c=liveCandFallback(args.candidate_id, fc.name); // ★A: 候補番号が合わない時の救済
@@ -6008,6 +6201,10 @@ function txtStep(seq, depth){
         var ctT=routeChangeType(!!args.general_road);
         if(!ctT.ok){ reply({ok:false, error:ctT.error}); }
         else { reply({ok:true}); finalAction=function(){ homeAnswerClear(); ctT.run(); }; }
+      } else if(fc.name==='web_search' && TXT_WEBSEARCH_ENABLE){ // ★R: 文字入力でも Google 検索
+        pending++;
+        homeAnswer('「'+String(args.query||'').slice(0,16)+'」を調べています…', false, true);
+        txtWebSearch(String(args.query||''), function(res){ reply(res); if(--pending===0) finish(); });
       } else {
         reply({ok:false, error:'未対応の操作です'});
       }
