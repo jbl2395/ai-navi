@@ -4402,7 +4402,7 @@ function liveStart(isNav){
   LIVE.active=true; LIVE.ready=false; LIVE.isNav=!!isNav; LIVE.cands=[]; LIVE.userText=''; LIVE.ending=false; LIVE.fellBack=false;
   LIVE.transcript=[]; LIVE._outText=''; LIVE._homeTapShown=false; LIVE._userHeardAt=0; LIVE._aiAudioUntil=0; LIVE._noiseRms=null;
   if(!isNav){ TXT.history=[]; TXT.seq++; TXT.busy=false; } // 文字の会話は新しい音声会話で仕切り直す
-  LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now();
+  LIVE.playHead=0; LIVE.playing=[]; LIVE.startedAt=Date.now(); LIVE.lastActivity=Date.now(); LIVE._candPickWait=false;
   LIVE.dg={tx:0, rx:0, rxa:0, play:0, note:''};
   liveUiOn();
   try{_navLog('live-start',{nav:LIVE.isNav?1:0});}catch(e){}
@@ -4557,7 +4557,7 @@ function liveOnMessage(txt){
   if(sc.inputTranscription && sc.inputTranscription.text){
     LIVE.lastActivity=Date.now();
     LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
-    if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2) LIVE._userHeardAt=Date.now(); // ユーザーが実際に話した
+    if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2){ LIVE._userHeardAt=Date.now(); LIVE._candPickWait=false; } // ユーザーが実際に話した（候補を選ぶ待ちも終わり）
     try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
@@ -4631,7 +4631,8 @@ function liveOnReady(){
     var now=Date.now();
     if(livePlaybackBusy()) LIVE.lastActivity=now; // AIが話している間は無音扱いにしない
     if(now-LIVE.startedAt>LIVE_MAX_SESSION_MS){ liveStop('max'); return; }
-    if(now-LIVE.lastActivity>idleMs){ liveStop('idle'); }
+    var _lim=LIVE._candPickWait?Math.max(idleMs, CAND_PICK_IDLE_MS):idleMs; // ★候補を選ぶ間は60秒
+    if(now-LIVE.lastActivity>_lim){ try{_navLog('live-idle',{ms:_lim});}catch(e){} liveStop('idle'); }
   }, 1000);
   // 最初の一言（アプリから促す）
   var greet=LIVE.isNav
@@ -4903,6 +4904,26 @@ function candListEl(){
   var row=document.getElementById('input-row'); if(!row || !row.parentNode) return null;
   el=document.createElement('div'); el.id='cand-list'; row.parentNode.insertBefore(el, row); return el;
 }
+// ★候補が2件以上の時の発話「候補は〇件あります。選択してください。」
+var CAND_SAY_ENABLE=true;
+var CAND_PICK_IDLE_MS=60*1000; // ★候補を選ぶ間は無音切断までの時間を60秒に（設定の秒数の方が長ければそちら）
+function candSayText(n){ return '候補は'+n+'件あります。選択してください。'; }
+function candListShown(){ var el=document.getElementById('cand-list'); return !!(el && el.classList.contains('show') && el.children.length>=CAND_LIST_MIN); }
+// 検索結果に「どう話すか」を付ける（ホーム画面＝一覧から選ぶ／案内中＝声で選ぶ）
+function candSayAttach(res, nav){
+  if(!CAND_SAY_ENABLE || !res || !res.ok || !(res.count>=CAND_LIST_MIN)) return res;
+  if(!nav){
+    if(!candListShown()) return res;
+    res.say=candSayText(res.count);
+    res.instruction='画面に候補の一覧を出しました。候補を読み上げたり「よろしいですか」と聞いたりせず、「'+res.say+'」とだけ言って、ユーザーが選ぶのを待ってください。「〇〇にして」「2番目」と言われたら、その candidate_id で set_destination。';
+  } else {
+    res.say='候補は'+res.count+'件あります。';
+    res.instruction='運転中で画面を見られないので、まず「'+res.say+'」と言い、続けて「1番、〇〇、1.2キロ。2番、△△、…」のように番号・名前・距離を全部（'+res.count+'件）短く読み上げ、最後に「何番にしますか？」と聞いてください。番号か名前で答えたら、その candidate_id で add_waypoint（目的地の変更なら set_destination）。';
+  }
+  try{ if(LIVE.active){ LIVE._candPickWait=true; LIVE.lastActivity=Date.now(); } }catch(e){} // ★選ぶ間は60秒待つ
+  try{_navLog('cand-say',{n:res.count, nav:nav?1:0});}catch(e){}
+  return res;
+}
 function candListHide(){ var el=document.getElementById('cand-list'); if(el){ el.classList.remove('show'); el.innerHTML=''; } if(STATE._candListTimer){ clearTimeout(STATE._candListTimer); STATE._candListTimer=null; } }
 function candListShow(how){
   if(!LIVE_SEARCH_ENABLE) return;
@@ -5152,9 +5173,10 @@ function liveSystemPrompt(){
    +'話し方: 運転の邪魔にならないよう、1回の発話は1〜2文で簡潔に、聞き取りやすく。箇条書きや長い説明はしない。数字は「1.2キロ先」のように丸めて伝える。\n'
    +liveSpeedInstruction()
    +'規則:\n'
-   +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索し、候補を1〜2件だけ（名前と距離・方向）伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
+   +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索する。候補が1件なら名前と距離・方向を伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
+   +(CAND_SAY_ENABLE?'1a. search_places の結果に say / instruction がある時（候補が2件以上）は、必ずその通りに話す。'+(nav?'案内中は「候補は◯件あります。」と言ってから番号と名前を読み上げ、声で選んでもらう。':'ホーム画面では「候補は◯件あります。選択してください。」とだけ言い、画面の一覧から選んでもらう（候補を読み上げない）。')+'\n':'')
    +(LIVE_SEARCH_ENABLE
-     ?'1b. 「近くのラーメン屋」「評価の高いカフェ」「今開いてるガソリンスタンド」のようにジャンルで探す時は、search_places(query=ジャンル, nearby=true) で探す（「評価の高い」「今開いてる」も query に入れてよい。アプリが評価順・営業中で絞り込む）。上位3件を「1.2キロ先の〇〇、2キロ先の△△」のように名前と距離（評価があれば★も）で短く伝え「どれにしますか？」と聞く。'
+     ?'1b. 「近くのラーメン屋」「評価の高いカフェ」「今開いてるガソリンスタンド」のようにジャンルで探す時は、search_places(query=ジャンル, nearby=true) で探す（「評価の高い」「今開いてる」も query に入れてよい。アプリが評価順・営業中で絞り込む）。'+(CAND_SAY_ENABLE?'候補の伝え方は 1a の通り。':'上位3件を「1.2キロ先の〇〇、2キロ先の△△」のように名前と距離（評価があれば★も）で短く伝え「どれにしますか？」と聞く。')
       +(nav?'案内中は画面を見られないので声だけで伝える。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で add_waypoint（寄り道）。「目的地を〇〇に変えて」なら set_destination。':'ホーム画面には候補の一覧も表示される。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で set_destination。')+'\n'
      :'')
    +'2. ユーザーが同意したら（「それでいい」「そこで」「お願い」「はい」等）、'+(nav?'案内中なので立ち寄りは add_waypoint、行き先そのものの変更なら set_destination':'set_destination')+' を呼ぶ。同意がない限り呼ばない。別の候補を求められたら次の候補を伝える。\n'
@@ -5226,8 +5248,9 @@ function liveHandleToolCalls(calls){
         }
         pendingAsync++;
         liveSearchPlaces(String(args.query||''), (args.nearby===undefined?!!(STATE.navStarted||STATE.navActive||STATE.navPaused):!!args.nearby), function(res){
-          reply(res);
           try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav) candListShow('live'); }catch(e){} // ★L: ホーム画面に候補の一覧
+          try{ res=candSayAttach(res, !!LIVE.isNav); }catch(e){} // ★候補は〇件あります
+          reply(res);
           if(--pendingAsync===0) done();
         }, {userText:LIVE.userText});
         return;
@@ -5931,7 +5954,7 @@ function liveIsConfirmAsk(t){
   var q=_txtIsQuestion(t) || (LIVE_CONFIRM_FIX_ENABLE && _liveEndsWithAsk(t)); // ★C: 文字起こしが「。」で終わっても確認の言い回しなら質問
   var hasCand=(LIVE.cands&&LIVE.cands.length>0)||!!ROUTE_VIA_PLAN;
   var ok=q && !!LIVE._userHeardAt && hasCand && /よろしい|いいですか|良いですか|でいい|ですね|しますか|しましょうか|でしょうか|ますか|ですか/.test(t);
-  if(ok && LIVE_SEARCH_ENABLE && /どれ|どちら|何番/.test(t) && (LIVE.cands||[]).length>1) ok=false; // ★L: 候補から選ぶ質問は一覧・名前で答える
+  if(ok && LIVE_SEARCH_ENABLE && /どれ|どちら|何番|選択|選んで/.test(t) && (LIVE.cands||[]).length>1) ok=false; // ★L: 候補から選ぶ質問は一覧・名前で答える
   try{ if(LIVE_CONFIRM_FIX_ENABLE && (hasCand || q)) _navLog('yes-btn',{s:ok?1:0, q:q?1:0, h:LIVE._userHeardAt?1:0, c:hasCand?1:0, t:String(t).slice(-14)}); }catch(e){}
   return ok;
 }
@@ -6092,8 +6115,9 @@ function txtSystemPrompt(){
   return 'あなたはカーナビアプリの目的地入力アシスタントです。ユーザーは入力窓に文字で答えます。必ず日本語で答えてください。\n'
    +'返事の形: 入力窓に2行までしか表示できないので、1回の返事は30文字以内にする。前置きや箇条書きはしない。\n'
    +'規則:\n'
-   +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索し、候補を1件だけ「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
-   +(LIVE_SEARCH_ENABLE?'1b. 「近くのラーメン屋」「評価の高いカフェ」のようにジャンルで探す時は search_places(query=ジャンル, nearby=true)。画面に候補の一覧が出るので「近くに◯件あります。どれにしますか？」とだけ聞く。「〇〇にして」「2番目」と言われたらその candidate_id で set_destination。\n':'')
+   +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索する。候補が1件なら「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
+   +(CAND_SAY_ENABLE?'1a. 結果に say がある時（候補が2件以上で画面に一覧が出た）は「候補は◯件あります。選択してください。」とだけ返す。\n':'')
+   +(LIVE_SEARCH_ENABLE?'1b. 「近くのラーメン屋」「評価の高いカフェ」のようにジャンルで探す時は search_places(query=ジャンル, nearby=true)。画面に候補の一覧が出るので「'+(CAND_SAY_ENABLE?'候補は◯件あります。選択してください。':'近くに◯件あります。どれにしますか？')+'」とだけ返す。「〇〇にして」「2番目」と言われたらその candidate_id で set_destination。\n':'')
    +(TXT_WEBSEARCH_ENABLE?'1c. 営業時間・天気・ニュースなど最新の情報や、search_places で見つからない会社名・施設名は web_search で調べる（見つかった正式名称・住所で search_places し直す）。\n':'')
    +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
    +'3. 「違う」「別の」と言われたら次の候補を同じ形で聞く。候補が尽きたら、もう少し詳しく入力してほしいと頼む。\n'
@@ -6141,12 +6165,15 @@ function txtStep(seq, depth){
     if(!calls.length){
       TXT.busy=false;
       if(!text){ homeAnswer((d&&d.error)?('エラー: '+String(d.error.message||'').slice(0,40)):'うまく答えられませんでした。もう一度入力してください。', false, true); return; }
+      // ★候補が2件以上で一覧を出した時は、必ず「候補は〇件あります。選択してください。」と話す
+      try{ if(TXT._candSay && candListShown()){ var _cs=TXT._candSay; TXT._candSay=''; TXT.history.push({role:'model', parts:[{text:_cs}]}); homeAnswer(_cs, false); try{ speakTTSOnly(_cs); }catch(e){} return; } }catch(e){}
       TXT.history.push({role:'model', parts:[{text:text}]});
       homeAnswer(text.trim(), _txtIsQuestion(text.trim()) && !(LIVE_SEARCH_ENABLE && /どれ|どちら|何番/.test(text) && (LIVE.cands||[]).length>1)); // ★L: 「どれにしますか」は一覧から選ぶので「はい」は出さない
       return;
     }
     // 関数呼び出し: モデルの返答はそのまま履歴に残す（思考の署名を保つため）
     TXT.history.push({role:'model', parts:parts});
+    TXT._candSay=''; // ★新しい呼び出しの結果で決め直す
     var responses=[], pending=1, finalAction=null; // ★1で開始（コールバックが同期で返っても finish を二重に呼ばない）
     var finish=function(){
       if(seq!==TXT.seq) return;
@@ -6161,7 +6188,7 @@ function txtStep(seq, depth){
       if(fc.name==='search_places'){
         pending++;
         homeAnswer('「'+String(args.query||'').slice(0,20)+'」を探しています…', false, true);
-        liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ reply(res); try{ if(LIVE_SEARCH_ENABLE) candListShow('txt'); }catch(e){} if(--pending===0) finish(); }, {userText:_viaTxtUserTexts().slice(-1)[0]||''}); // ★L/P/Q
+        liveSearchPlaces(String(args.query||''), !!args.nearby, function(res){ try{ if(LIVE_SEARCH_ENABLE) candListShow('txt'); }catch(e){} try{ res=candSayAttach(res, false); TXT._candSay=(res&&res.say)?res.say:''; }catch(e){} reply(res); if(--pending===0) finish(); }, {userText:_viaTxtUserTexts().slice(-1)[0]||''}); // ★L/P/Q
       } else if(fc.name==='set_destination'){
         var c=liveFindCand(args.candidate_id);
         if(!c) c=liveCandFallback(args.candidate_id, fc.name); // ★A: 候補番号が合わない時の救済
