@@ -9637,10 +9637,27 @@ function checkTollRoad(result){
   if(hasToll){var el=document.getElementById('toll-notice');el.classList.add('show');setTimeout(function(){el.classList.remove('show');},8000);}
 }
 
+// ★ZOOM_KEEP: 全体表示の後、案内画面は「＋−ボタンで決めた拡大率（savedZoom）」に必ず戻す
+//   以前: 全体表示のズーム取込抑止が2.6秒の時間制限だけだったため、長いルート（地図の読み込みが重い）では
+//         fitBounds後の追加ズームアウトが抑止の外で起き、全体表示の拡大率（100km等）が userZoom に入って
+//         そのまま案内画面になっていた（岐阜・湯之島館を京奈和経由で検索した時）。
+//   今:   全体表示の前に savedZoom（無ければその時の userZoom）を控え、案内画面への切替まで取込を止め、
+//         切替時に控えた拡大率へ戻す。指でつまんで変えた拡大率は保存しないので、次の案内は＋−の拡大率で始まる。
+//   false で従来の動作に戻る
+var ZOOM_KEEP_ENABLE=true;
+var ZOOM_KEEP_HOLD_MS=20000;   // 全体表示〜案内画面の切替までズーム取込を止める上限
+var ZOOM_KEEP_DEFAULT=16;      // ＋−の拡大率が一度も保存されていない時
 function fitMapToRoute(map,result,onReady){
   var bounds=new google.maps.LatLngBounds();result.routes[0].overview_path.forEach(function(p){bounds.extend(p);});
   try{map.setTilt(0);}catch(e){}try{map.setHeading(0);}catch(e){}
   guardProgZoom(2600); // ★Z 全体表示のズームをuserZoomに取り込まない（①ズーム維持の核心）
+  try{ if(ZOOM_KEEP_ENABLE){ // ★ZOOM_KEEP: 全体表示の前の拡大率を控え、案内画面への切替まで取込を止める
+    var _svz=loadSt().savedZoom, _uz=STATE.userZoom;
+    var _kz=(typeof _svz==='number')?_svz:((typeof _uz==='number')?_uz:ZOOM_KEEP_DEFAULT);
+    STATE._zoomKeep={z:_kz, at:Date.now()};
+    guardProgZoom(ZOOM_KEEP_HOLD_MS);
+    _navLog('zoom-keep',{z:_kz, src:(typeof _svz==='number')?'saved':((typeof _uz==='number')?'user':'def'), uz:(typeof _uz==='number')?_uz:-1});
+  } }catch(_zkE){}
   map.fitBounds(bounds,{top:80,bottom:310,left:20,right:20}); // ★地図下げ補正: divを下に190px拡張した分bottomに+190(120→310)。全体表示の見た目は従来と同一
   var done=false;var listener=google.maps.event.addListenerOnce(map,'idle',function(){
     if(done)return;done=true;
@@ -9657,6 +9674,14 @@ function fitMapToRoute(map,result,onReady){
 }
 
 function zoomToDriverView(map,origin,onComplete){
+  try{ var _zk=STATE._zoomKeep; if(ZOOM_KEEP_ENABLE && _zk){ // ★ZOOM_KEEP: 控えた拡大率（＋−の拡大率）に戻す
+    STATE._zoomKeep=null;
+    if(Date.now()-_zk.at<60000){
+      var _zw=STATE.userZoom, _mz=-1; try{ _mz=map.getZoom(); }catch(_e){}
+      STATE.userZoom=_zk.z;
+      _navLog('zoom-restore',{z:_zk.z, was:(typeof _zw==='number')?_zw:-1, map:(typeof _mz==='number')?Math.round(_mz*10)/10:-1});
+    }
+  } }catch(_zrE){}
   var heading=0;
   if(STATE.routeSteps.length>0&&STATE.routeSteps[0].start_location&&STATE.routeSteps[0].end_location){var s=STATE.routeSteps[0].start_location;var e=STATE.routeSteps[0].end_location;heading=google.maps.geometry.spherical.computeHeading(s,e);}
   map.setMapTypeId('roadmap');
