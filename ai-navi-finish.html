@@ -4558,7 +4558,9 @@ function liveOnMessage(txt){
   if(sc.interrupted){ liveFlushPlayback(); }
   if(sc.inputTranscription && sc.inputTranscription.text){
     LIVE.lastActivity=Date.now();
-    LIVE.userText=(LIVE.userText+sc.inputTranscription.text).slice(-200);
+    if(!LIVE.userText) LIVE._userRaw=''; // 新しい発話
+    LIVE._userRaw=((LIVE._userRaw||'')+sc.inputTranscription.text).slice(-200);
+    LIVE.userText=liveFixYesTranscript(LIVE._userRaw); // ★「はい」がギリシャ文字等（Χάι など）で文字起こしされる時は「はい」にする
     if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2){ LIVE._userHeardAt=Date.now(); LIVE._candPickWait=false; } // ユーザーが実際に話した（候補を選ぶ待ちも終わり）
     try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
   }
@@ -5951,6 +5953,18 @@ function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
 // ★マイク会話: 「はい」ボタンは、ユーザーが行き先を言った後にAIが確認を取る時だけ出す
 //   （「どちらに行かれますか？」の挨拶や聞き返しでは出さない）。
 //   条件: 質問で終わる／ユーザーが話した後／検索候補か経由ルート案がある／確認の言い回し
+// ★「はい」の文字起こしが日本語にならず、ギリシャ文字・キリル文字・ローマ字（Χάι／Хай／Hai 等）になることがある。
+//   日本語を含まない短い発話だけを「はい」に直す（表示と「はい」の判定の両方に使う）
+function liveFixYesTranscript(raw){
+  var t=String(raw||''), core=t.replace(/[\s　。、．，.,!?！？…・'"「」-]/g,'');
+  if(!core || /[\u3040-\u30ff\u3400-\u9fff]/.test(core)) return t; // 日本語が入っていればそのまま
+  var foreign=/[\u0370-\u03ff\u1f00-\u1fff\u0400-\u04ff]/.test(core);
+  if((foreign && core.length<=5) || /^(h?ai+|hay|hi)$/i.test(core)){
+    try{ if(LIVE._yesFixLog!==t){ LIVE._yesFixLog=t; _navLog('yes-fix',{t:t.slice(0,12)}); } }catch(e){}
+    return 'はい';
+  }
+  return t;
+}
 function liveIsConfirmAsk(t){
   t=String(t||'');
   var q=_txtIsQuestion(t) || (LIVE_CONFIRM_FIX_ENABLE && _liveEndsWithAsk(t)); // ★C: 文字起こしが「。」で終わっても確認の言い回しなら質問
