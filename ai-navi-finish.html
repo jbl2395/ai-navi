@@ -263,7 +263,8 @@ body:not(.nav-mode) .nav-top,body:not(.nav-mode) #nav-top-bar,body:not(.nav-mode
 #btn-pause:active{background:linear-gradient(180deg,rgba(170,205,255,0.86),rgba(105,150,240,0.78));}
 #btn-pause.paused{background:linear-gradient(180deg,rgba(255,232,120,0.76),rgba(250,200,40,0.64));border-color:rgba(255,205,55,0.80);color:#0a0a0a;}
 #btn-nav-start{background:linear-gradient(180deg,rgba(110,245,185,0.72),rgba(20,205,130,0.60));border-color:rgba(50,225,150,0.78);color:#0a0a0a;}
-#btn-nav-start.off{opacity:0.35;filter:grayscale(0.7);pointer-events:none;} /* ★案内再開: 一時停止中（と自動開始できなかった時）だけ押せる */
+#btn-nav-start.off{cursor:default;} /* ★案内再開: 色は緑のまま。一時停止中（と自動開始できなかった時）だけ反応する */
+#btn-nav-start.off:active{transform:none;}
 #btn-nav-start:active{background:linear-gradient(180deg,rgba(110,245,185,0.86),rgba(20,205,130,0.78));}
 
 /* ★ 案内中マイクボタン（新設・⑧） */
@@ -5263,7 +5264,7 @@ function liveHandleToolCalls(calls){
         // ★道路の指定（「国道42号線を経由して」等）があるのに経由ルートを確かめずに決めようとしたら、先に plan_route_via をさせる
         if(fc.name==='set_destination' && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){
           var _rd=''; try{ [LIVE.userText||''].concat((LIVE.transcript||[]).slice(-8).filter(function(x){return x.r==='user';}).map(function(x){return x.t||'';})).forEach(function(t){ if(!_rd) _rd=routeViaRoadFromText(t); }); }catch(e){}
-          if(_rvRoadWins(_rd, liveUserSaidGeneral())){ reply({ok:false, error:'ユーザーは「'+_rd+'」を通るよう指定しています。先に plan_route_via(road="'+_rd+'", candidate_id='+args.candidate_id+') を呼んで結果を伝えてください'}); return; }
+          if(_rd && !liveUserSaidGeneral()){ reply({ok:false, error:'ユーザーは「'+_rd+'」を通るよう指定しています。先に plan_route_via(road="'+_rd+'", candidate_id='+args.candidate_id+') を呼んで結果を伝えてください'}); return; }
         }
         if(fc.name==='add_waypoint' && !STATE.currentDestGeo){ reply({ok:false, error:'案内中ではないため経由地を追加できません。set_destination を使ってください'}); return; }
         // ★確認なしで道路経由の案内を始めた直後の set_destination（同じ行き先）は経由のまま（はっきり通常ルートと言われた時だけ戻す）
@@ -5674,7 +5675,6 @@ function routeViaPlan(dest, road, viaNames, cb){
       if(st!==OK||!res||!res.routes||!res.routes.length){ cb({ok:false, error:'ルートを計算できませんでした'}); return; }
       var nl=res.routes[0].legs[0];
       var normal={km:Math.round(nl.distance.value/100)/10, min:Math.round(nl.duration.value/60)};
-      var planGen=false; // ★A: 一般道（国道◯号等）を有料・高速なしで通すルートか
       var fin=function(route, pr, src){
         try{_navLog('via-plan',{kw:kw, ok:route?1:0, src:src||'', n:pr?pr.points.length:0, nm:normal.min, vm:route?Math.round(route.legs[0].duration.value/60):-1});}catch(e){}
         if(!route){
@@ -5684,7 +5684,7 @@ function routeViaPlan(dest, road, viaNames, cb){
         }
         var vl=route.legs[0];
         ROUTE_VIA_PLAN={dest:{lat:dest.lat, lng:dest.lng, name:dest.name, area:dest.area||(dest.cand&&dest.cand.city)||''}, cand:dest.cand||null, road:road, kw:kw, points:pr.points, at:Date.now(),
-                        viaMin:Math.round(route.legs[0].duration.value/60), normalMin:normal.min, general:planGen};
+                        viaMin:Math.round(route.legs[0].duration.value/60), normalMin:normal.min};
         var o={ok:true, uses_road:true, road:road, destination:dest.name, destination_area:dest.area||(dest.cand&&dest.cand.city)||'',
                via_km:Math.round(vl.distance.value/100)/10, via_min:Math.round(vl.duration.value/60),
                normal_km:normal.km, normal_min:normal.min, road_section_km:Math.round(pr.km)};
@@ -5696,9 +5696,9 @@ function routeViaPlan(dest, road, viaNames, cb){
         cb(o);
       };
       // 見つけた区間から経由点を作り、経由点付き（有料・高速は避けない）で引き直して道路を通るか確かめる
-      var verify=function(pr, src, onFail, avoid){
-        dsvc.route(Object.assign(base(), avoid?{avoidHighways:true, avoidTolls:true}:{}, {waypoints:pr.points.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })}), function(r2, st2){
-          if(st2===OK && r2 && r2.routes && r2.routes.length && _rvUsesRoad(r2.routes[0],kw)){ planGen=!!avoid; fin(r2.routes[0], pr, src); return; }
+      var verify=function(pr, src, onFail){
+        dsvc.route(Object.assign(base(),{waypoints:pr.points.map(function(p){ return {location:new google.maps.LatLng(p.lat,p.lng), stopover:false}; })}), function(r2, st2){
+          if(st2===OK && r2 && r2.routes && r2.routes.length && _rvUsesRoad(r2.routes[0],kw)){ fin(r2.routes[0], pr, src); return; }
           onFail();
         });
       };
@@ -5730,23 +5730,19 @@ function routeViaPlan(dest, road, viaNames, cb){
       //     有料道路のまま案内していた（有田川町→和歌山市で国道42号を指定した時など）。
       if(general){
         dsvc.route(Object.assign(base(),{avoidHighways:true, avoidTolls:true, provideRouteAlternatives:true}), function(r3, st3){
-          var mk=function(routes, tag){ var out=[]; (routes||[]).forEach(function(rt,i){ if(_rvUsesRoad(rt,kw)){ var pr=_rvPointsFromRoute(rt,kw); if(pr) out.push({pr:pr, src:tag+i}); } }); out.sort(function(a,b){ return b.pr.km-a.pr.km; }); return out; };
-          var minKm=Math.max(3, normal.km*0.15);
-          var gens=(st3===OK && r3)?mk(r3.routes,'gen'):[];
-          var norms=mk(res.routes,'normal');
-          try{_navLog('via-cands',{kw:kw, c:gens.concat(norms).slice(0,5).map(function(c){ return c.src+':'+Math.round(c.pr.km); }).join(',')});}catch(e){}
-          // ★A: まず有料・高速を使わないルートで探す（ルート全体で有料道路を避ける）。
-          //   以前は経由点のある区間の外で有料道路を選ばれ、帰り（会社→自宅）は42号の途中から有料道路を挟んでいた。
-          var k=0, list=gens.slice(0,3), avoid=true;
+          var cands=[];
+          var add=function(routes, tag){ (routes||[]).forEach(function(rt,i){ if(_rvUsesRoad(rt,kw)){ var pr=_rvPointsFromRoute(rt,kw); if(pr) cands.push({pr:pr, src:tag+i}); } }); };
+          add(res.routes,'normal');
+          if(st3===OK && r3) add(r3.routes,'gen');
+          cands.sort(function(a,b){ return b.pr.km-a.pr.km; });
+          try{_navLog('via-cands',{kw:kw, c:cands.slice(0,4).map(function(c){ return c.src+':'+Math.round(c.pr.km); }).join(',')});}catch(e){}
+          var k=0;
           var next=function(){
-            if(k>=list.length){
-              if(avoid){ avoid=false; k=0; list=norms.slice(0,3); try{_navLog('via-gen-fallback',{kw:kw});}catch(e){} next(); return; } // 有料なしで作れない時だけ従来どおり
-              fin(null); return;
-            }
-            var c=list[k++];
+            if(k>=cands.length||k>=3){ fin(null); return; }
+            var c=cands[k++];
             // 入口までの数kmだけ通る等、ほんの少ししか通らないものは「その道路を通るルート」とみなさない
-            if(c.pr.km<minKm){ k=list.length; next(); return; }
-            verify(c.pr, c.src, next, avoid);
+            if(c.pr.km<Math.max(3, normal.km*0.15)){ fin(null); return; }
+            verify(c.pr, (c.src==='normal0' && cands[0]===c)?'normal0':c.src, next);
           };
           next();
         });
@@ -5809,8 +5805,7 @@ function routeViaApply(){
   ROUTE_VIA_PLAN=null;
   STATE.routeVia={dest:{lat:p.dest.lat, lng:p.dest.lng}, road:p.road, kw:p.kw,
                   points:p.points.map(function(q){ return {lat:q.lat, lng:q.lng, passed:false}; })};
-  if(p.general) setRoutePref(true); // ★A: 国道◯号経由はルート全体で有料道路・高速道路を避ける
-  try{_navLog('via-apply',{kw:p.kw, n:p.points.length, g:p.general?1:0});}catch(e){}
+  try{_navLog('via-apply',{kw:p.kw, n:p.points.length});}catch(e){}
   var msg=p.kw+'経由のルートに変更します。';
   return {ok:true, plan:p, run:function(){
     if(p.cand && p.cand.isHome){ try{ liveNoteStart('自宅', p.kw); }catch(e){} try{ if(LIVE.active){ liveStop('action'); liveAck('自宅', p.kw); } }catch(e){} goHomeNav({geo:{lat:p.cand.lat, lng:p.cand.lng, addr:p.cand.addr}, keepVia:true, keepPref:true}); return; }
@@ -6068,7 +6063,7 @@ function liveYesDirect(){
   }
   if(cf && cf.cand){
     var rd0=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd0) rd0=routeViaRoadFromText(x.t||''); }); }catch(e){}
-    if(!(_rvRoadWins(rd0, liveUserSaidGeneral()) && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000)){
+    if(!(rd0 && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000)){
       STATE.routeVia=null; setRoutePref(liveUserSaidGeneral());
       try{_navLog('live-yes',{how:'cand', n:String(cf.cand.name).slice(0,16)});}catch(e){}
       homeAnswerClear(); liveExecutePlace(cf.cand, false); return true;
@@ -6090,7 +6085,7 @@ function liveYesDirect(){
   if(!c) return false;
   // 道路の指定があるのに経由ルートを確かめていない時は、AIに任せる（勝手に通常ルートにしない）
   var rd=''; try{ (LIVE.transcript||[]).slice(-8).forEach(function(x){ if(x.r==='user' && !rd) rd=routeViaRoadFromText(x.t||''); }); }catch(e){}
-  if(_rvRoadWins(rd, liveUserSaidGeneral()) && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000) return false;
+  if(rd && !liveUserSaidGeneral() && Date.now()-ROUTE_VIA_LAST_AT>10*60*1000) return false;
   if(_livePlanForCand(ROUTE_VIA_PLAN, c) && !/通常|普通/.test(q)){ var ap2=routeViaApply(); if(ap2.ok){ try{_navLog('live-yes',{how:'via-cand'});}catch(e){} homeAnswerClear(); ap2.run(); return true; } }
   STATE.routeVia=null; setRoutePref(liveUserSaidGeneral());
   try{_navLog('live-yes',{how:'cand', n:String(c.name).slice(0,16)});}catch(e){}
@@ -6201,7 +6196,7 @@ function txtStep(seq, depth){
         if(!c) c=liveCandFallback(args.candidate_id, fc.name); // ★A: 候補番号が合わない時の救済
         if(!c){ reply({ok:false, error:'その候補はありません。先に search_places で検索してください'}); return; }
         if(Date.now()-ROUTE_VIA_LAST_AT>10*60*1000){ // ★道路の指定があるのに経由ルートを確かめていない
-          var _rdT=''; TXT.history.forEach(function(h){ if(h.role==='user' && h.parts && h.parts[0] && h.parts[0].text){ var x=routeViaRoadFromText(h.parts[0].text); if(_rvRoadWins(x, routePrefFromText(h.parts[0].text))) _rdT=x; } });
+          var _rdT=''; TXT.history.forEach(function(h){ if(h.role==='user' && h.parts && h.parts[0] && h.parts[0].text && !routePrefFromText(h.parts[0].text)){ var x=routeViaRoadFromText(h.parts[0].text); if(x) _rdT=x; } });
           if(_rdT){ reply({ok:false, error:'ユーザーは「'+_rdT+'」を通るよう指定しています。先に plan_route_via(road="'+_rdT+'", candidate_id='+args.candidate_id+') を呼んでください'}); return; }
         }
         // ★確認なしで道路経由の案内を始めた直後の set_destination（同じ行き先）は経由のまま
@@ -6976,7 +6971,7 @@ function resumeNavFromPause(){
   if(STATE.currentMap&&STATE.currentDestGeo){ startGpsTracking(STATE.currentMap,STATE.currentDestGeo,STATE.stepIdx); }
 }
 
-// ★案内は自動で始まるので、このボタンは「案内再開」。一時停止中だけ押せる。
+// ★案内は自動で始まるので、このボタンは「案内再開」。一時停止中だけ反応する（見た目は緑のまま）。
 //   自動開始できなかった時（手動で待つ画面・開始処理が15秒たっても始まらない）だけ「案内開始」として押せる（予備）。
 var NAV_BTN_RESUME_ONLY=true;
 function _navStartFallback(){
@@ -7059,10 +7054,8 @@ function goHomeNav(opts){
 }
 
 // 発話・入力文から「◯◯経由」「◯◯を通って」の道路名を取り出す（無ければ ''）
-// 「一般道路で」と言われても、国道◯号など一般道の指定なら道路経由ルートにする（高速道路の指定なら一般道路を優先）
-function _rvRoadWins(road, saidGeneral){ return !!road && (!saidGeneral || _rvIsGeneralRoad(routeViaKeyword(road))); }
 function routeViaRoadFromText(text){
-  var m=String(text||'').replace(/[\s　]/g,'').replace(/(一般道路|一般道|下道|したみち)(で|を通って|を使って|経由で|経由)?/g,'、').match(/([^、。,]{1,20}?(?:自動車道|高速道路|有料道路|道路|高速|バイパス|道|線|号))(?:を)?(?:経由|通って|通る|使って|で)/);
+  var m=String(text||'').replace(/[\s　]/g,'').match(/([^、。,]{1,20}?(?:自動車道|高速道路|有料道路|道路|高速|バイパス|道|線|号))(?:を)?(?:経由|通って|通る|使って|で)/);
   if(!m) return '';
   return m[1].replace(/^.*(?:から|より|は|、)/,'');
 }
@@ -7070,7 +7063,7 @@ function routeViaRoadFromText(text){
 // 帰宅コマンド（AIを通さない経路）: 道路の指定があればその道路経由で自宅へ
 function goHomeFromText(text){
   var gen=routePrefFromText(text);
-  var road=routeViaRoadFromText(text); if(!_rvRoadWins(road, gen)) road=''; // 「一般道路で」は道路名ではなくルートの種類（国道◯号の指定は経由ルート）
+  var road=gen?'':routeViaRoadFromText(text); // 「一般道路で」は道路名ではなくルートの種類
   if(!road){ goHomeNav({general:gen}); return; }
   var addr=loadSt().homeAddr||'';
   if(!addr){ goHomeNav(); return; }
@@ -7081,7 +7074,7 @@ function goHomeFromText(text){
       if(res && res.uses_road){ var ap=routeViaApply(); if(ap.ok){ ap.run(); return; } }
       var m=routeViaKeyword(road)+'を通るルートが見つからないため、通常のルートにします。';
       speakTTSOnly(m); showAiBubble(m);
-      goHomeNav({geo:geo, general:gen});
+      goHomeNav({geo:geo});
     });
   });
 }
@@ -9357,7 +9350,7 @@ function onSubmit(){
   unlockAudio();var v=document.getElementById('dest-input').value.trim();if(!v)return;
   // ★Geminiキーがあれば文字で会話（候補を確認して「はい」で決定）。無ければ従来どおり直接検索
   // ★「家に帰りたい」等: 道路の指定が無ければAIを通さず直接自宅へ（道路の指定があればAIが経由ルートを確認）
-  if(isGoHomeCommand(v) && !(txtEnabled() && _rvRoadWins(routeViaRoadFromText(v), routePrefFromText(v)))){ document.getElementById('dest-input').value=''; try{homeAnswerClear();}catch(e){} goHomeFromText(v); return; }
+  if(isGoHomeCommand(v) && !(txtEnabled() && !routePrefFromText(v) && routeViaRoadFromText(v))){ document.getElementById('dest-input').value=''; try{homeAnswerClear();}catch(e){} goHomeFromText(v); return; }
   if(txtEnabled()){ txtSubmit(v); return; }
   geocodeAndNavigate(v);
 }
