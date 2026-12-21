@@ -5956,10 +5956,11 @@ function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
 // ★「はい」の文字起こしが日本語にならず、ギリシャ文字・キリル文字・ローマ字（Χάι／Хай／Hai 等）になることがある。
 //   日本語を含まない短い発話だけを「はい」に直す（表示と「はい」の判定の両方に使う）
 function liveFixYesTranscript(raw){
-  var t=String(raw||''), core=t.replace(/[\s　。、．，.,!?！？…・'"「」-]/g,'');
+  var t=String(raw||''), core=t.replace(/[\s　。、．，.,!?！？…・'"「」\u060c\u061f\u06d4\u200c-\u200f-]/g,''); // アラビア文字の読点・疑問符・方向制御文字も除く
   if(!core || /[\u3040-\u30ff\u3400-\u9fff]/.test(core)) return t; // 日本語が入っていればそのまま
-  var foreign=/[\u0370-\u03ff\u1f00-\u1fff\u0400-\u04ff]/.test(core);
-  if((foreign && core.length<=5) || /^(h?ai+|hay|hi)$/i.test(core)){
+  // ギリシャ・キリル・アラビア（هاي 等）・ヘブライ・タイ・デーヴァナーガリー・ハングル（하이）など、日本語以外の文字
+  var foreign=/[\u0370-\u03ff\u1f00-\u1fff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff\u0900-\u097f\u0e00-\u0e7f\u1100-\u11ff\uac00-\ud7af]/.test(core);
+  if((foreign && core.length<=6) || /^(h?ai+|hay|hi)$/i.test(core)){
     try{ if(LIVE._yesFixLog!==t){ LIVE._yesFixLog=t; _navLog('yes-fix',{t:t.slice(0,12)}); } }catch(e){}
     return 'はい';
   }
