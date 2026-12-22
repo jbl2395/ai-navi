@@ -3042,6 +3042,24 @@ var _chatBeepAudio = null; // ★マイク修正: 先鳴らしビープ用の信
 // ★マイク修正: 880Hz・約140msの短いビープ（16bit/8kHz PCM WAV）。onaudiostart/WebAudioに依存せず確実に鳴らす。
 var _CHAT_BEEP_B64 = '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';
 
+// ★TTS途切れ対策: iOS Safari では別の <audio> を鳴らす（無音の解錠・経路起こしでも）と、
+//   再生中の案内音声(_unlockedAudio)がオーディオセッションごと止められて途中で切れる。
+//   案内音声が鳴っている間は、無音再生・解錠をしない（終わってから行う）。
+var TTS_GUARD_ENABLE=true;
+var _ttsOurPauseAt=0; // アプリが自分で止めた時刻（途切れと区別する）
+function _ttsBusy(){
+  if(!TTS_GUARD_ENABLE) return false;
+  try{ var a=_unlockedAudio; return !!(a && !a.paused && !a.ended && a.currentTime>0 && a.src && a.src.indexOf('audio/mp3')>=0); }catch(e){ return false; }
+}
+function _ttsStopOurs(){ _ttsOurPauseAt=Date.now(); }
+// 案内音声が終わってから実行（最長15秒待つ）
+function _afterTts(fn, why){
+  if(!_ttsBusy()){ fn(); return; }
+  try{_navLog('tts-guard',{w:String(why||'').slice(0,10)});}catch(e){}
+  var t0=Date.now();
+  var tick=function(){ if(_ttsBusy() && Date.now()-t0<15000){ setTimeout(tick,300); return; } try{ fn(); }catch(e){} };
+  setTimeout(tick,300);
+}
 function getAudioCtx(){
   if(!_audioCtx){
     try{ _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); _audioCtxBornAt=Date.now(); }catch(e){}
@@ -3165,7 +3183,7 @@ function _chimeArm(why){
   if(now-_chimeArmAt<1500)return;  // 連打スロットル
   _chimeArmAt=now;
   try{var c=getAudioCtx();if(c&&c.state!=='running'){c.resume()['catch'](function(){});}}catch(e){}
-  try{_fbPrepare(true);}catch(e2){}   // <audio>音源を無音再生して再生権を取り直す
+  _afterTts(function(){ try{_fbPrepare(true);}catch(e2){} }, 'arm');   // <audio>音源を無音再生して再生権を取り直す（★案内音声中は終わってから）
   _chimeFbBad=false;
   _chimeLog('arm',{w:(why||'').slice(0,10)});
 }
@@ -3174,7 +3192,7 @@ function unlockAudio(){
   STATE.audioUnlocked = true;
   var ctx = getAudioCtx();
   if(ctx && ctx.state === 'suspended'){ ctx.resume().catch(function(){}); }
-  _fbPrepare(true); // ★修正3-B: チャイムのフォールバック音源もこのユーザー操作で解錠しておく
+  if(_ttsBusy()) _afterTts(function(){ _fbPrepare(true); }, 'unlock'); else _fbPrepare(true); // ★修正3-B: チャイムのフォールバック音源もこのユーザー操作で解錠しておく（★案内音声中は終わってから）
   if(ctx){
     try{
       var buf = ctx.createBuffer(1, 1, 22050);
@@ -3237,6 +3255,7 @@ function reviveAudioRoute(){
       try{ var b=ctx.createBuffer(1,1,22050); var s=ctx.createBufferSource(); s.buffer=b; s.connect(ctx.destination); s.start(0); }catch(e){}
     }
     _ensureSilentPrimer();
+    if(_ttsBusy()) return; // ★案内音声が鳴っている＝経路は生きている。無音を鳴らすと案内が切れる
     if(_silentPrimer){ try{ _silentPrimer.currentTime=0; _silentPrimer.play().catch(function(){}); }catch(e){} }
   }catch(e){}
 }
@@ -3312,7 +3331,7 @@ function recoverAudioSession(why,hard){
   // 2) Google TTS 用 <audio>: 再生中でなければ新しい要素に差し替えて、この操作で再生権を得る
   try{
     if(_mediaIdle(_unlockedAudio)){
-      if(_unlockedAudio){ try{ _unlockedAudio.onended=null; _unlockedAudio.pause(); }catch(e4){} }
+      if(_unlockedAudio){ try{ _unlockedAudio.onended=null; _ttsStopOurs(); _unlockedAudio.pause(); }catch(e4){} }
       var a=new Audio(); a.src=_SILENT_WAV;
       _unlockedAudio=a;
       var pa=a.play(); if(pa&&pa['catch'])pa['catch'](function(){});
@@ -3327,8 +3346,9 @@ function recoverAudioSession(why,hard){
     }
   }catch(e){}
   // 4) チャイムのフォールバック <audio> と無音プライマー
-  try{ _fbPrepare(true); _chimeFbBad=false; }catch(e){}
-  try{ _ensureSilentPrimer(); if(_silentPrimer){ _silentPrimer.currentTime=0; var ps=_silentPrimer.play(); if(ps&&ps['catch'])ps['catch'](function(){}); } }catch(e){}
+  if(_ttsBusy()){ lg.tb2=1; _afterTts(function(){ try{ _fbPrepare(true); _chimeFbBad=false; }catch(e){} }, 'recover'); } // ★案内音声中は終わってから
+  else try{ _fbPrepare(true); _chimeFbBad=false; }catch(e){}
+  if(!_ttsBusy()) try{ _ensureSilentPrimer(); if(_silentPrimer){ _silentPrimer.currentTime=0; var ps=_silentPrimer.play(); if(ps&&ps['catch'])ps['catch'](function(){}); } }catch(e){}
   // 5) iPhone内蔵音声: 一時停止/詰まり（speaking のまま進まない）を解く
   try{
     var ss=window.speechSynthesis;
@@ -3984,7 +4004,7 @@ function chatListen(quick){
   };
   CHAT.recog=r; chatUiOn();
   // ★マイク修正: 直前のTTS再生を明示停止してオーディオ経路を解放（頭欠け・チャンネル占有の防止）。
-  try{ if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){ _unlockedAudio.pause(); } }catch(e){}
+  try{ if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){ _ttsStopOurs(); _unlockedAudio.pause(); } }catch(e){}
   // ★マイク修正A: セッション切替を待つ → まずマイクを開く → 開いた瞬間にピッ。
   //   ビープは信頼再生経路(chatBeep=_chatBeepAudio)。onaudiostartが来ない端末は保険タイマーで鳴らす。
   // ★マイク修正B: 読み上げ直後でない再リッスン(quick)は音声セッションの切替が不要なので待たない。
@@ -7879,7 +7899,7 @@ function triggerReroute(currentMinDist){
   STATE._routeGen=(STATE._routeGen||0)+1; // ★③ リルート開始時点で旧ルートの遅延発話予約を即時無効化（再計算待ち時間中の発話を防止）
   STATE._speakSeq++;                       // ★③ 旧ルートの在フライトTTS fetchを破棄
   // ★問題3修正: 再生中の旧案内（「300m先左方向です」等）を即時停止。_speakSeqは再生中の音を止めないため明示的に止める。
-  try{ if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){_unlockedAudio.pause();_unlockedAudio.currentTime=0;} }catch(e){}
+  try{ if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){_ttsStopOurs();_unlockedAudio.pause();_unlockedAudio.currentTime=0;} }catch(e){}
   if(window.speechSynthesis){try{window.speechSynthesis.cancel();}catch(e){}}
   // ★案B①: 逸脱確定を即発話。この後は前向きルートが確定するまで沈黙（リトライ中は無発話）。
   // ★①(連呼防止): 「ルートを外れました。ルートを再計算します。」は1回だけ。
@@ -9787,8 +9807,29 @@ function _playTtsAudio(seq,b64,text,onDone){
     try{_unlockedAudio=new Audio();a=_unlockedAudio;}
     catch(e){_ttsFinalFallback(text,onDone,'unlock');return;}
   }
+  // ★TTS途切れ診断: 鳴っている案内を次の発話で止める時は記録する（どの案内がどれに切られたか）
+  try{ if(_ttsBusy()){ var _pd=isFinite(a.duration)?a.duration:0; _navLog('tts-cut',{old:String(a._ttsText||'').slice(0,14), at:Math.round(a.currentTime*10)/10, dur:Math.round(_pd*10)/10, nw:String(text||'').slice(0,14)}); } }catch(e){}
+  _ttsStopOurs();
   try{a.pause();}catch(e){}
   a.onended=null;
+  a._ttsText=text; a._ttsResumes=0;
+  // ★TTS途切れ対策: アプリが止めていないのに途中で止まった（オーディオセッションを奪われた）時は、
+  //   止まった所から鳴らし直す（1つの発話で2回まで）
+  a.onpause=function(){
+    try{
+      if(a.ended || seq!==STATE._speakSeq || a._ttsText!==text) return;
+      if(Date.now()-_ttsOurPauseAt<400) return;
+      var _du=isFinite(a.duration)?a.duration:0;
+      if(_du && a.currentTime>=_du-0.15) return; // ほぼ最後まで鳴った
+      _navLog('tts-int',{t:String(text||'').slice(0,14), at:Math.round(a.currentTime*10)/10, dur:Math.round(_du*10)/10, n:a._ttsResumes});
+      if(!TTS_GUARD_ENABLE || a._ttsResumes>=2) return;
+      a._ttsResumes++;
+      setTimeout(function(){
+        if(seq!==STATE._speakSeq || a._ttsText!==text || a.ended || !a.paused) return;
+        try{ var _rp=a.play(); if(_rp&&_rp['catch'])_rp['catch'](function(){ try{_navLog('tts-int-fail',{t:String(text||'').slice(0,14)});}catch(e){} }); }catch(e){}
+      },250);
+    }catch(e){}
+  };
   // ★①発話直列化: 再生中フラグ（非緊急発話の待機判定に使用）。onendedは常時設定。
   STATE._speaking=true;STATE._speakingAt=Date.now();
   // ★修正1: 音声抑制環境(通話モード/バックグラウンド等)でonendedが発火しない場合の固着防止。
@@ -12251,7 +12292,7 @@ function speakTTS(text,onDone){
 function fallbackTTS(text,onDone){
   if(!window.speechSynthesis){if(typeof onDone==='function')onDone();return;}
   // ★V チャンネル排他: TTS API音声が再生中なら停止してから発話（二重発話防止）
-  try{if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio)_unlockedAudio.pause();}catch(e){}
+  try{if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){_ttsStopOurs();_unlockedAudio.pause();}}catch(e){}
   window.speechSynthesis.cancel();
   var ut=new SpeechSynthesisUtterance(text);ut.lang='ja-JP';
   var s=loadSt();var vol=s.volume!==undefined?s.volume:100;var spd={slow:0.75,normal:1.0,fast:1.3};ut.rate=spd[s.speed||'normal']||1.0;ut.volume=Math.min(1.0,(vol/100)*FALLBACK_VOL_SCALE);ut.pitch=1.0; // ★① Google TTSより大きく聞こえるためスケール係数で抑える
