@@ -694,7 +694,7 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     <div class="sett-row">
       <div class="sett-lbl">
         <div class="sett-lbl-main">「まもなく」と同時に拡大する</div>
-        <div class="sett-lbl-sub">青い看板が消えたら元の拡大率に戻ります。有料道路の入口・出口（緑の看板）では拡大しません</div>
+        <div class="sett-lbl-sub">看板が消えたら元の拡大率に戻ります。有料道路の入口・出口・料金所付近の分岐では、時速50km以下に落ちてから拡大します</div>
       </div>
       <div class="tog on" id="tog-soonzoom" onclick="toggleSoonZoom()"></div>
     </div>
@@ -6941,7 +6941,9 @@ function guardProgZoom(ms){STATE._progZoomUntil=Date.now()+(ms||2500);}
 //   ・一時的な拡大なので userZoom / savedZoom（ユーザーの拡大率）には一切書かない。
 //     カメラの目標(_camTarget.zoom)も元の拡大率のままで、camStep が描く直前にだけ差し替える。
 //   ・拡大中に ＋− やピンチで変えた分も一時的なもの。看板が消えれば元の拡大率へ戻る。
-//   ・有料道路の入口/出口（緑の看板）では拡大しない（速度が高く、先が見えなくなるため）。
+//   ・有料道路の入口/出口/料金所付近の分岐は、発話ではなく「分岐の手前 SZ_TOLL_M ＋ 速度 SZ_TOLL_KMH 以下」で
+//     拡大する（_szTollTick が毎fix判定）。本線を高速で走っている間は拡大せず、減速した時点で拡大する。
+//     途中で SZ_TOLL_OUT_KMH を超えたら戻す。
 //   ・元の拡大率が設定と同じか、それより大きい時は何もしない（引くことはしない）。
 //   ・看板を出さない設定の時などは、曲がり終わり(＋SZ_PASS_MS)で戻す。
 // ============================================================
@@ -6949,7 +6951,11 @@ var SZ_DEF={on:true,z:20};     // 20=5m 19=10m 18=20m 17=50m 16=100m
 var SZ_PASS_MS=3500;           // 看板が一度も出なかった時、曲がってから戻すまで
 var SZ_MAX_MS=45000;           // 同・曲がらないまま戻すまで
 var SZ_TAU_MS=160;             // 拡大/縮小のなめらかさ（時定数。約0.8秒で終わる。フレーム数に依存しない）
-var _SZ={phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen:false,at:0,passAt:0,map:null,t:0}; // phase 0=なし 1=拡大中 2=戻し中
+var SZ_TOLL_M=110;             // 有料道路の出口・料金所付近の分岐: 手前この距離から
+var SZ_TOLL_IN_M=90;           // 同・入口（「まもなく」の発話 enterSoon と同じ距離）
+var SZ_TOLL_KMH=50;            // 同・この速度以下で拡大する
+var SZ_TOLL_OUT_KMH=70;        // 同・この速度を超えたら戻す
+var _SZ={toll:false,done:'',phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen:false,at:0,passAt:0,map:null,t:0}; // phase 0=なし 1=拡大中 2=戻し中
 function _szCfg(){
   var c={};try{c=loadSt().soonZoom||{};}catch(e){}
   var z=Number(c.z);
@@ -6966,26 +6972,50 @@ function _szKick(){
     try{_SZ.map.setZoom(_SZ.prev);}catch(e){}
   }
 }
-function _szStart(){
+// 有料道路の入口・出口・料金所付近の分岐か（_tollSpan＝入口〜出口を過ぎた最初の分岐まで）
+function _szIsToll(st){
+  if(!STATE._routeHasToll||!st)return false;
+  if(st._tollSpan||_xsGreenStep(st)||_xsIsTollExit(st)||_xsIsEntrance(st)||_xsIsGate(st))return true;
+  var prev=STATE.routeSteps[STATE.stepIdx]; // 料金所・出口を抜けた直後の分岐
+  return !!prev&&(_xsTollStep(prev)||_xsIsGate(prev)||_xsIsTollExit(prev));
+}
+// 実fixごとに呼ぶ。d=次の分岐までの距離、spd=m/s（取れない時は null）
+function _szTollTick(d,st,isTurn,isFork,spd){
+  try{
+    if(!_szIsToll(st))return;
+    var kmh=(typeof spd==='number'&&spd>=0)?spd*3.6:0;
+    if(_SZ.phase===1&&_SZ.toll&&kmh>SZ_TOLL_OUT_KMH){_szEnd('speed');return;}
+    if(kmh>SZ_TOLL_KMH||!(d>0))return;
+    if(/merge/.test(st.maneuver||''))return; // 合流は曲がり先を選ばないので対象外
+    var ent=_xsIsEntrance(st);
+    if(!(isTurn||isFork||ent||_xsIsTollExit(st)||/fork|ramp|keep|slight/.test(st.maneuver||'')))return;
+    if(d>(ent?SZ_TOLL_IN_M:SZ_TOLL_M))return;
+    var key=(STATE._routeGen||0)+':'+STATE.stepIdx;
+    if(_SZ.done===key||(_SZ.phase===1&&_SZ.key===key))return; // 同じ分岐で拡大と復帰を繰り返さない
+    _szStart(true);
+  }catch(e){}
+}
+function _szStart(toll){
   try{
     var C=_szCfg(),map=STATE.currentMap;
     if(!C.on||!map||!STATE.navActive||!STATE.navStarted||STATE.navPaused||STATE.freeRoamMode||STATE.userPanActive)return;
     if(document.body.classList.contains('walk-mode'))return;
     if(!STATE._camTarget)return;
     var st=STATE.routeSteps&&STATE.routeSteps[STATE.stepIdx+1];
-    if(!st||(STATE._routeHasToll&&(_xsGreenStep(st)||_xsIsTollExit(st))))return;
+    if(!st||(!toll&&_szIsToll(st)))return; // 有料道路まわりは _szTollTick に任せる
     var base=_SZ.phase?_SZ.prev:currentZoom(map,16);
     if(base>=C.z)return;
     if(!_SZ.phase){_SZ.prev=base;_SZ.cur=base;}
-    _SZ.phase=1;_SZ.t=0;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
+    _SZ.phase=1;_SZ.t=0;_SZ.toll=!!toll;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
     _SZ.key=_SZ.gen+':'+_SZ.step;_SZ.seen=false;_SZ.at=Date.now();_SZ.passAt=0;
     updateScaleDisplay(C.z);
-    _navLog('soonzoom',{on:1,z:C.z,from:Math.round(base*10)/10,step:_SZ.step});
+    _navLog('soonzoom',{on:1,toll:toll?1:0,z:C.z,from:Math.round(base*10)/10,step:_SZ.step});
     _szKick();
   }catch(e){}
 }
 function _szEnd(why){
   if(_SZ.phase!==1)return;
+  if(_SZ.toll)_SZ.done=_SZ.key;
   try{_navLog('soonzoom',{on:0,to:Math.round(_SZ.prev*10)/10,why:why,ms:Date.now()-_SZ.at});}catch(e){}
   if(!STATE.currentMap||STATE.currentMap!==_SZ.map){_SZ.phase=0;return;} // 案内終了・地図の作り直し
   _SZ.phase=2;_SZ.t=0;
@@ -11573,6 +11603,7 @@ function startGpsTracking(map,destGeo,fromStepIdx){
         var aheadIsFork=lookAheadStep?isFork(lookAheadStep):false;
         // ★v38(純追加): 交差点看板の更新（表示/非表示の判断は _xsTick に集約）
         try{_xsTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork);}catch(_xst){}
+        if(!pos._dr)_szTollTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork,pos.coords.speed); // ★SOON_ZOOM
         // ★v36(4): 「〇〇キロ以上道なりです」は残り距離で判定する（_straightSayTick へ集約）
         _straightSayTick(cur,false);
         // ★ 案内発話（700m/300m/まもなく/直前）— 例外が出ても後段の moveCamera(地図追従)を止めない
