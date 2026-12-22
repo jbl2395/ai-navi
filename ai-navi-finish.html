@@ -690,6 +690,25 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     </div>
   </div>
   <div class="sett-sec">
+    <div class="sett-sec-ttl">🔍 「まもなく」の時の拡大</div>
+    <div class="sett-row">
+      <div class="sett-lbl">
+        <div class="sett-lbl-main">「まもなく」と同時に拡大する</div>
+        <div class="sett-lbl-sub">看板が消えたら元の拡大率に戻ります。有料道路の入口・出口・料金所付近の分岐では、時速50km以下に落ちてから拡大します</div>
+      </div>
+      <div class="tog on" id="tog-soonzoom" onclick="toggleSoonZoom()"></div>
+    </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">拡大率</div>
+      <div class="sett-lbl-sub">数字が小さいほど大きく拡大します。すでにこれより拡大している時はそのままです</div>
+      <div class="sel-btns" id="soonzoom-btns">
+        <button class="sel-btn sel" data-z="20" onclick="setSoonZoom(20)">5m</button>
+        <button class="sel-btn" data-z="19" onclick="setSoonZoom(19)">10m</button>
+        <button class="sel-btn" data-z="18" onclick="setSoonZoom(18)">20m</button>
+      </div>
+    </div>
+  </div>
+  <div class="sett-sec">
     <div class="sett-sec-ttl">⏱ 発話タイミング（速度連動）</div>
     <div class="sett-lbl-sub" style="margin-bottom:8px;">一般道のみ。「何m手前」ではなく「何秒手前」で言います。速度が上がると従来の距離（110m/80m）で頭打ちになるので、約50km/h以上は従来と同じ動作です。</div>
     <div class="sett-row">
@@ -2251,10 +2270,10 @@ function _tnlBuildList(){
       if(last&&runs[r].sIn-last.sOut<=TNL_MERGE_GAP_M){last.sOut=runs[r].sOut;last.parts.push({sIn:runs[r].sIn,sOut:runs[r].sOut,said:false});}
       else merged.push({sIn:runs[r].sIn,sOut:runs[r].sOut,parts:[{sIn:runs[r].sIn,sOut:runs[r].sOut,said:false}]});
     }
-    var list=[];
+    var list=[],drop=[]; // drop: 青線上にはあるが短くて対象外にしたトンネルの長さ（診断用）
     for(var n=0;n<merged.length;n++){
       var len=merged[n].sOut-merged[n].sIn;
-      if(len<TNL_MIN_LEN_M)continue; // ★300m未満は登録しない＝発話もクランプもしない
+      if(len<TNL_MIN_LEN_M){drop.push(Math.round(len));continue;} // ★300m未満は登録しない＝発話もクランプもしない
       list.push({sIn:merged[n].sIn,sOut:merged[n].sOut,len:len,said:false,parts:merged[n].parts});
     }
     // ★v53: 同じルートのままリストを組み直した時（端末キャッシュ→通信で取得した最新形状 等）は、
@@ -2277,7 +2296,7 @@ function _tnlBuildList(){
     }catch(_cs){}
     STATE._tnlListGen=STATE._tnlGen;
     STATE._tnlList=list;
-    _navLog('tnl-list',{n:list.length,len:(function(){var o=[];for(var i=0;i<list.length;i++)o.push(Math.round(list[i].len));return o;})(),
+    _navLog('tnl-list',{n:list.length,ways:W.length,drop:drop.slice(0,12),len:(function(){var o=[];for(var i=0;i<list.length;i++)o.push(Math.round(list[i].len));return o;})(),
       pt:(function(){var o=[];for(var i=0;i<list.length;i++)o.push((list[i].parts||[]).length);return o;})()}); // ★v39h: 統合前の本数
   }catch(e){ try{_navLog('tnl-err',{at:'build',e:String(e).slice(0,40)});}catch(_e){} }
 }
@@ -2864,7 +2883,7 @@ function navLogText(filter){
     var a=_navLogLoad()||[],out=[];
     for(var i=0;i<a.length;i++){
       var x=a[i];
-      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
+      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|soonzoom|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
       out.push(x.t+' ['+x.tag+'] '+(x.d?JSON.stringify(x.d):''));
     }
     // ★v31(B案): 先頭に重要ログ枠を付ける（走行ログが溢れても消えない分）
@@ -6668,11 +6687,7 @@ function addWaypointToNav(placeName, geoData){
   }, geoData, origin), function(result, status){ // ★一般道路の指定は寄り道ルートにも効かせる
     document.getElementById('reroute-overlay').classList.remove('on');
     if(status === google.maps.DirectionsStatus.OK){
-      var dr = new google.maps.DirectionsRenderer({
-        map: STATE.currentMap,
-        suppressMarkers: true,
-        polylineOptions:{strokeColor:'#ffaa00',strokeOpacity:0.88,strokeWeight:6}
-      });
+      var dr = newRouteRenderer({map: STATE.currentMap},'#ffaa00');
       dr.setDirections(result);
       STATE.directionsRenderer = dr;
       var leg = result.routes[0].legs[0];
@@ -6848,6 +6863,7 @@ function speakTTSWithChime(text,onDone,urgent){
   var _t0=Date.now();
   var _go=function(){
     if(_gen!==(STATE._routeGen||0))return;
+    if(/^まもなく/.test(text)&&!/^まもなく、?道なり/.test(text))_szStart(); // ★SOON_ZOOM
     var s=loadSt();
     var soundType=s.startSound!==undefined?s.startSound:0;
     if(soundType===0){
@@ -6918,6 +6934,132 @@ function programmaticSetOptions(map,opts){ if(!map)return; try{map.setOptions(op
 //   これにより「ルート全体表示のズーム」等でユーザー指定ズームが汚染されない。
 function guardProgZoom(ms){STATE._progZoomUntil=Date.now()+(ms||2500);}
 
+// ============================================================
+// ★SOON_ZOOM: 「まもなく」の発話と同時に地図を拡大し、青い看板が消えたら元の拡大率へ戻す
+//   ・一時的な拡大なので userZoom / savedZoom（ユーザーの拡大率）には一切書かない。
+//     カメラの目標(_camTarget.zoom)も元の拡大率のままで、camStep が描く直前にだけ差し替える。
+//   ・拡大中に ＋− やピンチで変えた分も一時的なもの。看板が消えれば元の拡大率へ戻る。
+//   ・有料道路の入口/出口/料金所付近の分岐は、発話ではなく「分岐の手前 SZ_TOLL_M ＋ 速度 SZ_TOLL_KMH 以下」で
+//     拡大する（_szTollTick が毎fix判定）。本線を高速で走っている間は拡大せず、減速した時点で拡大する。
+//     途中で SZ_TOLL_OUT_KMH を超えたら戻す。
+//   ・元の拡大率が設定と同じか、それより大きい時は何もしない（引くことはしない）。
+//   ・看板を出さない設定の時などは、曲がり終わり(＋SZ_PASS_MS)で戻す。
+// ============================================================
+var SZ_DEF={on:true,z:20};     // 20=5m 19=10m 18=20m（設定で選べるのはこの3つ）
+var SZ_PASS_MS=3500;           // 看板が一度も出なかった時、曲がってから戻すまで
+var SZ_MAX_MS=45000;           // 同・曲がらないまま戻すまで
+var SZ_TAU_MS=160;             // 拡大/縮小のなめらかさ（時定数。約0.8秒で終わる。フレーム数に依存しない）
+var SZ_TOLL_M=110;             // 有料道路の出口・料金所付近の分岐: 手前この距離から
+var SZ_TOLL_IN_M=90;           // 同・入口（「まもなく」の発話 enterSoon と同じ距離）
+var SZ_TOLL_KMH=50;            // 同・この速度以下で拡大する
+var SZ_TOLL_OUT_KMH=70;        // 同・この速度を超えたら戻す
+var _SZ={toll:false,done:'',phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen:false,at:0,passAt:0,map:null,t:0}; // phase 0=なし 1=拡大中 2=戻し中
+function _szCfg(){
+  var c={};try{c=loadSt().soonZoom||{};}catch(e){}
+  var z=Number(c.z);
+  return {on:(c.on===undefined)?SZ_DEF.on:!!c.on, z:(z>=18&&z<=20)?z:SZ_DEF.z};
+}
+function _szSaveCfg(patch){try{saveSt({soonZoom:Object.assign(_szCfg(),patch)});}catch(e){}}
+function _szKick(){
+  if(STATE._camTarget&&STATE._camCur){
+    if(!STATE._camRAF&&!STATE.userPanActive)STATE._camRAF=requestAnimationFrame(camStep);
+    return;
+  }
+  if(_SZ.phase===2){ // カメラの追従が止まっている（一時停止など）→ その場で戻す
+    _SZ.phase=0;guardProgZoom(Math.max(1000,(STATE._progZoomUntil||0)-Date.now()));
+    try{_SZ.map.setZoom(_SZ.prev);}catch(e){}
+  }
+}
+// 有料道路の入口・出口・料金所付近の分岐か（_tollSpan＝入口〜出口を過ぎた最初の分岐まで）
+function _szIsToll(st){
+  if(!STATE._routeHasToll||!st)return false;
+  if(st._tollSpan||_xsGreenStep(st)||_xsIsTollExit(st)||_xsIsEntrance(st)||_xsIsGate(st))return true;
+  var prev=STATE.routeSteps[STATE.stepIdx]; // 料金所・出口を抜けた直後の分岐
+  return !!prev&&(_xsTollStep(prev)||_xsIsGate(prev)||_xsIsTollExit(prev));
+}
+// 実fixごとに呼ぶ。d=次の分岐までの距離、spd=m/s（取れない時は null）
+function _szTollTick(d,st,isTurn,isFork,spd){
+  try{
+    if(!_szIsToll(st))return;
+    var kmh=(typeof spd==='number'&&spd>=0)?spd*3.6:0;
+    if(_SZ.phase===1&&_SZ.toll&&kmh>SZ_TOLL_OUT_KMH){_szEnd('speed');return;}
+    if(kmh>SZ_TOLL_KMH||!(d>0))return;
+    if(/merge/.test(st.maneuver||''))return; // 合流は曲がり先を選ばないので対象外
+    var ent=_xsIsEntrance(st);
+    if(!(isTurn||isFork||ent||_xsIsTollExit(st)||/fork|ramp|keep|slight/.test(st.maneuver||'')))return;
+    if(d>(ent?SZ_TOLL_IN_M:SZ_TOLL_M))return;
+    var key=(STATE._routeGen||0)+':'+STATE.stepIdx;
+    if(_SZ.done===key||(_SZ.phase===1&&_SZ.key===key))return; // 同じ分岐で拡大と復帰を繰り返さない
+    _szStart(true);
+  }catch(e){}
+}
+function _szStart(toll){
+  try{
+    var C=_szCfg(),map=STATE.currentMap;
+    if(!C.on||!map||!STATE.navActive||!STATE.navStarted||STATE.navPaused||STATE.freeRoamMode||STATE.userPanActive)return;
+    if(document.body.classList.contains('walk-mode'))return;
+    if(!STATE._camTarget)return;
+    var st=STATE.routeSteps&&STATE.routeSteps[STATE.stepIdx+1];
+    if(!st||(!toll&&_szIsToll(st)))return; // 有料道路まわりは _szTollTick に任せる
+    var base=_SZ.phase?_SZ.prev:currentZoom(map,16);
+    if(base>=C.z)return;
+    if(!_SZ.phase){_SZ.prev=base;_SZ.cur=base;}
+    _SZ.phase=1;_SZ.t=0;_SZ.toll=!!toll;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
+    _SZ.key=_SZ.gen+':'+_SZ.step;_SZ.seen=false;_SZ.at=Date.now();_SZ.passAt=0;
+    updateScaleDisplay(C.z);
+    _navLog('soonzoom',{on:1,toll:toll?1:0,z:C.z,from:Math.round(base*10)/10,step:_SZ.step});
+    _szKick();
+  }catch(e){}
+}
+function _szEnd(why){
+  if(_SZ.phase!==1)return;
+  if(_SZ.toll)_SZ.done=_SZ.key;
+  try{_navLog('soonzoom',{on:0,to:Math.round(_SZ.prev*10)/10,why:why,ms:Date.now()-_SZ.at});}catch(e){}
+  if(!STATE.currentMap||STATE.currentMap!==_SZ.map){_SZ.phase=0;return;} // 案内終了・地図の作り直し
+  _SZ.phase=2;_SZ.t=0;
+  if(typeof STATE.userZoom==='number')_SZ.prev=STATE.userZoom;
+  updateScaleDisplay(_SZ.prev);
+  _szKick();
+}
+function _szGoal(){return _SZ.phase===1?_SZ.z:_SZ.prev;}
+// camStep が描く拡大率。base＝元の拡大率
+function _szCamZoom(base){
+  if(!_SZ.phase)return base;
+  var g=_szGoal();
+  var n=Date.now(),dt=_SZ.t?Math.min(200,n-_SZ.t):16;_SZ.t=n;
+  _SZ.cur+=(g-_SZ.cur)*(1-Math.exp(-dt/SZ_TAU_MS));
+  if(Math.abs(g-_SZ.cur)<0.02)_SZ.cur=g;
+  var v=_SZ.cur;
+  if(_SZ.phase===2&&v===g){_SZ.phase=0;guardProgZoom(Math.max(800,(STATE._progZoomUntil||0)-Date.now()));}
+  return v;
+}
+function _szMoving(){return !!_SZ.phase&&_SZ.cur!==_szGoal();}
+// 追従カメラへ渡す「元の」拡大率（拡大中の値を元の拡大率と取り違えない）
+function navCamZoom(map){
+  if(STATE.userZoom!==null)return STATE.userZoom;
+  if(_SZ.phase)return _SZ.prev;
+  try{return map.getZoom()||16;}catch(e){return 16;}
+}
+// 拡大中の zoom_changed。true＝処理済み（userZoom に取り込まない）
+function _szZoomChanged(z){
+  if(!_SZ.phase)return false;
+  if(_SZ.phase===1&&!_szMoving()&&Math.abs(z-_SZ.z)>0.05){_SZ.z=z;_SZ.cur=z;updateScaleDisplay(z);} // 指でつまんで変えた
+  return true;
+}
+// 看板が消えたかを見張る
+setInterval(function(){
+  if(_SZ.phase!==1)return;
+  try{
+    if(STATE.currentMap!==_SZ.map||!STATE.navActive||!STATE.navStarted||STATE.navPaused||STATE._zoomKeep){_szEnd('nav');return;}
+    if(_XS.shown&&(_XS.key===_SZ.key||String(_XS.key).indexOf('band:'+_SZ.key+':')===0)){_SZ.seen=true;return;}
+    if(_SZ.seen){_szEnd('sign');return;}
+    if((STATE._routeGen||0)!==_SZ.gen){_szEnd('gen');return;}
+    var now=Date.now();
+    if(STATE.stepIdx!==_SZ.step){if(!_SZ.passAt)_SZ.passAt=now;if(now-_SZ.passAt>=SZ_PASS_MS)_szEnd('pass');}
+    else if(now-_SZ.at>SZ_MAX_MS)_szEnd('max');
+  }catch(e){}
+},150);
+
 // ★ルート線の太さを道幅追従で算出。センターライン基準=道幅5.5m。
 //   拡大して道幅が現在の太さ(6px)を超えたらそれに見合わせ、広域では6pxを維持。
 function routeLineWeight(){
@@ -6927,12 +7069,47 @@ function routeLineWeight(){
   var mPerPx=156543.03392*Math.cos(lat)/Math.pow(2,z);
   return Math.max(6, Math.round(5.5/mPerPx)); // 道幅5.5m、最小6px
 }
-// ★現在表示中のルート線の太さをズームに合わせて更新（リレンダ不要のsetOptions）
-function refreshRouteLineWeight(){
-  if(!STATE.directionsRenderer)return;
+// ★ROUTE_LINE: 青線は自前の Polyline で描く。
+//   以前: DirectionsRenderer.setOptions({polylineOptions}) で太さを変えていたが、描画済みの線には反映されない
+//         （実物の Maps JS で確認: 11/22/44 を指定しても線は最初の 6 のまま）。そのため太さは
+//         「ルートを引いた瞬間の拡大率」で固定され、リルートした時だけ合って見えていた。
+//   今:   DirectionsRenderer は線を描かず(suppressPolylines)、同じ道筋の Polyline を連動させる。
+//   false で従来の動作に戻る
+var ROUTE_LINE_OWN=true;
+var ROUTE_LINE_MIN_MS=100;   // 拡大率が連続で変わる間、太さを書き換える最短間隔
+function newRouteRenderer(opts,color){
+  color=color||'#00c8ff';
+  var po={strokeColor:color,strokeOpacity:0.88,strokeWeight:routeLineWeight()};
+  var dr=new google.maps.DirectionsRenderer(Object.assign({},opts,{suppressMarkers:true,suppressPolylines:!!ROUTE_LINE_OWN,polylineOptions:po}));
+  dr._rlColor=color;
+  if(!ROUTE_LINE_OWN)return dr;
   try{
-    var col=STATE.directionsRenderer._rlColor||'#00c8ff';
-    STATE.directionsRenderer.setOptions({preserveViewport:true,suppressMarkers:true,polylineOptions:{strokeColor:col,strokeOpacity:0.88,strokeWeight:routeLineWeight()}});
+    var ln=new google.maps.Polyline({strokeColor:color,strokeOpacity:0.88,strokeWeight:po.strokeWeight,clickable:false,map:opts.map||null});
+    var setMap0=dr.setMap,setDir0=dr.setDirections;
+    dr.setMap=function(m){setMap0.call(dr,m);ln.setMap(m||null);refreshRouteLineWeight();};
+    dr.setDirections=function(res){
+      setDir0.call(dr,res);
+      if(!res||!res.routes||!res.routes.length){ln.setPath([]);return;}
+      var rt=res.routes[opts.routeIndex||0]||res.routes[0],path=[];
+      rt.legs.forEach(function(l){l.steps.forEach(function(st){(st.path||st.lat_lngs||[]).forEach(function(q){path.push(q);});});});
+      ln.setPath(path.length>1?path:rt.overview_path);
+    };
+    dr._rlLine=ln;dr._rlW=po.strokeWeight;
+  }catch(e){try{dr.setOptions({suppressPolylines:false});}catch(_e){}} // 自前の線が作れなければ従来の線を出す
+  return dr;
+}
+// ★現在表示中のルート線の太さをズームに合わせて更新
+var _rlAt=0,_rlTimer=null;
+function refreshRouteLineWeight(){
+  var dr=STATE.directionsRenderer;
+  if(!dr)return;
+  try{
+    var w=routeLineWeight();
+    if(!dr._rlLine){dr.setOptions({preserveViewport:true,suppressMarkers:true,polylineOptions:{strokeColor:dr._rlColor||'#00c8ff',strokeOpacity:0.88,strokeWeight:w}});return;}
+    if(w===dr._rlW)return;
+    var left=ROUTE_LINE_MIN_MS-(Date.now()-_rlAt);
+    if(left>0){if(!_rlTimer)_rlTimer=setTimeout(function(){_rlTimer=null;refreshRouteLineWeight();},left);return;}
+    _rlAt=Date.now();dr._rlW=w;dr._rlLine.setOptions({strokeWeight:w});
   }catch(e){}
 }
 
@@ -6941,13 +7118,14 @@ function attachInteractionListeners(map){
   google.maps.event.clearListeners(map,'zoom_changed');
   google.maps.event.clearListeners(map,'dragstart');
   google.maps.event.clearListeners(map,'dragend');
-  map.addListener('zoom_changed',function(){var z=map.getZoom();if(typeof z!=='number')return;refreshRouteLineWeight();if(STATE._progZoomUntil&&Date.now()<STATE._progZoomUntil)return;STATE.userZoom=z;if(STATE.freeRoamMode){if(STATE._freeZoomSaveTimer)clearTimeout(STATE._freeZoomSaveTimer);STATE._freeZoomSaveTimer=setTimeout(function(){saveSt({savedZoom:z});},400);}});
+  map.addListener('zoom_changed',function(){var z=map.getZoom();if(typeof z!=='number')return;refreshRouteLineWeight();if(_szZoomChanged(z))return;if(STATE._progZoomUntil&&Date.now()<STATE._progZoomUntil)return;STATE.userZoom=z;if(STATE.freeRoamMode){if(STATE._freeZoomSaveTimer)clearTimeout(STATE._freeZoomSaveTimer);STATE._freeZoomSaveTimer=setTimeout(function(){saveSt({savedZoom:z});},400);}});
   map.addListener('dragstart',function(){STATE.userPanActive=true;if(STATE.userPanTimer){clearTimeout(STATE.userPanTimer);STATE.userPanTimer=null;}});
   map.addListener('dragend',function(){if(STATE.userPanTimer)clearTimeout(STATE.userPanTimer);STATE.userPanTimer=setTimeout(function(){STATE.userPanActive=false;STATE.userPanTimer=null;},USER_PAN_RECENTER_MS);});
 }
 
 function currentZoom(map,fallback){
   if(STATE.userZoom!==null&&typeof STATE.userZoom==='number')return STATE.userZoom;
+  if(_SZ.phase)return _SZ.prev; // ★SOON_ZOOM: 一時拡大中の値を元の拡大率と取り違えない
   if(map){try{var z=map.getZoom();if(typeof z==='number')return z;}catch(e){}}
   return fallback||16;
 }
@@ -8015,7 +8193,7 @@ function triggerReroute(currentMinDist){
       var _ri=(typeof routeIndex==='number'&&routeIndex>=0&&result.routes&&result.routes[routeIndex])?routeIndex:0;
       // ★ preserveViewport:true で setDirections の自動ズームアウトを抑止（手動ズーム維持）
       //   routeIndex で「採点最良の候補」を描画・案内対象にする（resultは加工せず生のまま渡す）
-      var dr=new google.maps.DirectionsRenderer({map:STATE.currentMap,suppressMarkers:true,preserveViewport:true,routeIndex:_ri,polylineOptions:{strokeColor:'#00c8ff',strokeOpacity:0.88,strokeWeight:routeLineWeight()}});dr._rlColor='#00c8ff';
+      var dr=newRouteRenderer({map:STATE.currentMap,preserveViewport:true,routeIndex:_ri});
       dr.setDirections(result);STATE.directionsRenderer=dr;
       try{_uwCapture();}catch(_uwc){} // ★v39: 差し替える前の「直前までのルート」を保存（Ｕターン警告の比較用）
       var leg=result.routes[_ri].legs[0];STATE.routeSteps=leg.steps;STATE.stepIdx=0;STATE.spokenPhase={};STATE.spokenStraight={};STATE._destNearSpoken=false;STATE._rfSoonPlan=null;STATE._houmenSoon={};STATE._missWatch=null;STATE._recedeCnt=0;STATE._parkSnap=null; // ★4点修正: 新フィールドのリセット
@@ -9147,11 +9325,11 @@ function camStep(){
   c.lat+=(tg.lat-c.lat)*k;
   c.lng+=(tg.lng-c.lng)*k;
   c.heading=lerpAngle(c.heading,tg.heading,k);
-  try{map.moveCamera({center:{lat:c.lat,lng:c.lng},zoom:tg.zoom,tilt:tg.tilt,heading:c.heading});}catch(e){}
+  try{map.moveCamera({center:{lat:c.lat,lng:c.lng},zoom:_szCamZoom(tg.zoom),tilt:tg.tilt,heading:c.heading});}catch(e){}
   try{_glUpdate(c);}catch(_gle){} // ★v51: 出発ガイドラインをマーカー先端に追従させる
   var dLat=Math.abs(tg.lat-c.lat),dLng=Math.abs(tg.lng-c.lng);
   var dH=Math.abs(((tg.heading-c.heading+540)%360)-180);
-  if(dLat>1e-7||dLng>1e-7||dH>0.2||STATE._camPred){STATE._camRAF=requestAnimationFrame(camStep);}
+  if(dLat>1e-7||dLng>1e-7||dH>0.2||STATE._camPred||_szMoving()){STATE._camRAF=requestAnimationFrame(camStep);}
 }
 function setCamTarget(lat,lng,heading,zoom,tilt){
   STATE._camPred=null; // ★v33(B): 新しい目標が来た時点で外挿は破棄。必要なら呼び出し側が camPredArm で張り直す
@@ -9632,7 +9810,7 @@ function calcRouteAndDisplay(map,origin,destGeo,destName){
   }catch(_sm){_shortMode=false;}
   STATE._shortMode=_shortMode;
   setNavInstruction('🔵','ルート計算中...','');
-  var dr=new google.maps.DirectionsRenderer({map:null,suppressMarkers:true,polylineOptions:{strokeColor:'#00c8ff',strokeOpacity:0.88,strokeWeight:routeLineWeight()}});dr._rlColor='#00c8ff';
+  var dr=newRouteRenderer({map:null});
   STATE.directionsRenderer=dr;
   var dsvc=new google.maps.DirectionsService();
   dsvc.route(routeViaInject({origin:new google.maps.LatLng(origin.lat,origin.lng),destination:new google.maps.LatLng(destGeo.lat,destGeo.lng),travelMode:google.maps.TravelMode.DRIVING,avoidHighways:avoidHighways,region:'jp',language:'ja',provideRouteAlternatives:_shortMode},destGeo,origin), // ★道路経由ルート: 未通過の経由点を入れる
@@ -10071,7 +10249,7 @@ function calcRouteAndStartNav(map,origin,destGeo,destName){
   }catch(_sm){_shortMode=false;}
   STATE._shortMode=_shortMode;
   setNavInstruction('🔵','ルート計算中...','');
-  var dr=new google.maps.DirectionsRenderer({map:map,suppressMarkers:true,preserveViewport:true,polylineOptions:{strokeColor:'#00c8ff',strokeOpacity:0.88,strokeWeight:routeLineWeight()}});dr._rlColor='#00c8ff';
+  var dr=newRouteRenderer({map:map,preserveViewport:true});
   STATE.directionsRenderer=dr;
   var dsvc=new google.maps.DirectionsService();
   dsvc.route(routeViaInject({origin:new google.maps.LatLng(origin.lat,origin.lng),destination:new google.maps.LatLng(destGeo.lat,destGeo.lng),travelMode:google.maps.TravelMode.DRIVING,avoidHighways:avoidHighways,region:'jp',language:'ja',provideRouteAlternatives:_shortMode},destGeo,origin), // ★道路経由ルート: 未通過の経由点を入れる
@@ -11423,6 +11601,7 @@ function startGpsTracking(map,destGeo,fromStepIdx){
         var aheadIsFork=lookAheadStep?isFork(lookAheadStep):false;
         // ★v38(純追加): 交差点看板の更新（表示/非表示の判断は _xsTick に集約）
         try{_xsTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork);}catch(_xst){}
+        if(!pos._dr)_szTollTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork,pos.coords.speed); // ★SOON_ZOOM
         // ★v36(4): 「〇〇キロ以上道なりです」は残り距離で判定する（_straightSayTick へ集約）
         _straightSayTick(cur,false);
         // ★ 案内発話（700m/300m/まもなく/直前）— 例外が出ても後段の moveCamera(地図追従)を止めない
@@ -12322,8 +12501,14 @@ function showAiBubble(text){var el=document.getElementById('ai-bubble');el.textC
 var ZOOM_MIN=5,ZOOM_MAX=20;
 function zoomToScaleText(zoom){var scales={5:'500km',6:'200km',7:'100km',8:'50km',9:'20km',10:'10km',11:'5km',12:'2km',13:'1km',14:'500m',15:'200m',16:'100m',17:'50m',18:'20m',19:'10m',20:'5m'};var z=Math.round(zoom);return scales[z]||'--';}
 function updateScaleDisplay(zoom){var el=document.getElementById('scale-display');if(el)el.textContent=zoomToScaleText(zoom);}
-function onZoomOut(){if(!STATE.currentMap)return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.max(ZOOM_MIN,z-1);STATE.userZoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
-function onZoomIn(){if(!STATE.currentMap)return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.min(ZOOM_MAX,z+1);STATE.userZoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
+// ★SOON_ZOOM: 「まもなく」の拡大中に押した＋−は一時的な拡大率だけを変える（元の拡大率は保つ）
+function _szStep(d){
+  if(_SZ.phase===2)_SZ.phase=0; // 戻し中に押したら戻しは打ち切り、元の拡大率から±1する
+  if(_SZ.phase!==1)return false;
+  _SZ.z=Math.min(ZOOM_MAX,Math.max(ZOOM_MIN,Math.round(_SZ.z)+d));updateScaleDisplay(_SZ.z);_SZ.t=0;_szKick();return true;
+}
+function onZoomOut(){if(!STATE.currentMap)return;if(_szStep(-1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.max(ZOOM_MIN,z-1);STATE.userZoom=newZ;if(STATE._camTarget)STATE._camTarget.zoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
+function onZoomIn(){if(!STATE.currentMap)return;if(_szStep(1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.min(ZOOM_MAX,z+1);STATE.userZoom=newZ;if(STATE._camTarget)STATE._camTarget.zoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
 function setViewportForMap(enable){}
 
 function showNavUI(dest,mode,tagText){
@@ -12490,6 +12675,7 @@ function initSettPanel(){
   var vs=document.getElementById('volume-slider');if(vs){vs.value=vol;document.getElementById('volume-val').textContent=vol+'%';}
   var decl=s.declination!==undefined?s.declination:0;
   var ds=document.getElementById('declination-slider');if(ds){ds.value=decl;document.getElementById('declination-val').textContent=(decl>=0?'+':'')+decl+'°';}
+  try{renderSoonZoom();}catch(_szr){}
   try{renderXSign();}catch(_xsr){} // ★v38: 交差点看板の設定を反映
   try{renderSpdAdj();}catch(_sar){} // ★v54: 発話タイミング（速度連動）の設定を反映
   try{renderDrGain();}catch(_dgr){} // ★v47: トンネル仮想速度の倍率を反映
@@ -12816,7 +13002,7 @@ function startCompass(map){
         var _or=loadSt().orient||'heading';
         updateCarMarker(_rh,_or);
         if(_or==='heading'&&STATE.lastLat&&STATE.lastLng&&!STATE.userPanActive&&!STATE.navPaused){
-          var _hz;try{_hz=(STATE.userZoom!==null)?STATE.userZoom:(map.getZoom()||16);}catch(_he){_hz=16;}
+          var _hz=navCamZoom(map);
           setCamTarget(STATE.lastLat,STATE.lastLng,_rh,_hz,67);
         }
         if(!STATE._headHoldOn){STATE._headHoldOn=true;try{_navLog('head-hold',{on:1,h:Math.round(_rh)});}catch(_hl){}}
@@ -12853,7 +13039,7 @@ function startCompass(map){
     if(HEADLOG_ENABLE&&STATE.routeSteps&&STATE.routeSteps.length){try{_headLog('compass',compassHeading,{raw:Math.round(compassHeading),ok:0,spd:-1,acc:-1,age:-1,ga:STATE.gpsHeadingActive?1:0,cp:1,dr:0});}catch(_hlE3){}}
     // ★(A)修正後: screenAngleの符号を直したので横画面でも正しく回る。縦横問わずカメラ追従する。
     if(orient==='heading'&&STATE.lastLat&&STATE.lastLng&&!STATE.userPanActive&&!STATE.navPaused){
-      var z;try{z=(STATE.userZoom!==null)?STATE.userZoom:(map.getZoom()||16);}catch(err){z=16;}
+      var z=navCamZoom(map);
       setCamTarget(STATE.lastLat,STATE.lastLng,compassHeading,z,67);
     }
   }
@@ -14193,6 +14379,13 @@ function renderXSign(){
   var m=document.getElementById('xs-show-slider');if(m){m.value=C.showM;var mv=document.getElementById('xs-show-val');if(mv)mv.textContent=C.showM+'m';}
   var u=document.getElementById('xs-uturn-slider');if(u){u.value=C.uturnKm;var uv=document.getElementById('xs-uturn-val');if(uv)uv.textContent=C.uturnKm+'km';} // ★v39
 }
+// ★SOON_ZOOM の設定UI
+function renderSoonZoom(){
+  var C=_szCfg(),t=document.getElementById('tog-soonzoom');if(t)t.classList.toggle('on',C.on);
+  document.querySelectorAll('#soonzoom-btns .sel-btn').forEach(function(b){b.classList.toggle('sel',Number(b.getAttribute('data-z'))===C.z);});
+}
+function toggleSoonZoom(){var v=!_szCfg().on;_szSaveCfg({on:v});if(!v)_szEnd('off');renderSoonZoom();}
+function setSoonZoom(z){_szSaveCfg({z:z});renderSoonZoom();}
 function toggleXSign(){
   var C=_xsCfg();var v=!C.on;_xsSaveCfg({on:v});
   var t=document.getElementById('tog-xsign');if(t)t.classList.toggle('on',v);
