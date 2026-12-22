@@ -705,8 +705,6 @@ body:not(.nav-mode) #x-sign{display:none !important;}
         <button class="sel-btn sel" data-z="20" onclick="setSoonZoom(20)">5m</button>
         <button class="sel-btn" data-z="19" onclick="setSoonZoom(19)">10m</button>
         <button class="sel-btn" data-z="18" onclick="setSoonZoom(18)">20m</button>
-        <button class="sel-btn" data-z="17" onclick="setSoonZoom(17)">50m</button>
-        <button class="sel-btn" data-z="16" onclick="setSoonZoom(16)">100m</button>
       </div>
     </div>
   </div>
@@ -6947,7 +6945,7 @@ function guardProgZoom(ms){STATE._progZoomUntil=Date.now()+(ms||2500);}
 //   ・元の拡大率が設定と同じか、それより大きい時は何もしない（引くことはしない）。
 //   ・看板を出さない設定の時などは、曲がり終わり(＋SZ_PASS_MS)で戻す。
 // ============================================================
-var SZ_DEF={on:true,z:20};     // 20=5m 19=10m 18=20m 17=50m 16=100m
+var SZ_DEF={on:true,z:20};     // 20=5m 19=10m 18=20m（設定で選べるのはこの3つ）
 var SZ_PASS_MS=3500;           // 看板が一度も出なかった時、曲がってから戻すまで
 var SZ_MAX_MS=45000;           // 同・曲がらないまま戻すまで
 var SZ_TAU_MS=160;             // 拡大/縮小のなめらかさ（時定数。約0.8秒で終わる。フレーム数に依存しない）
@@ -6959,7 +6957,7 @@ var _SZ={toll:false,done:'',phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen
 function _szCfg(){
   var c={};try{c=loadSt().soonZoom||{};}catch(e){}
   var z=Number(c.z);
-  return {on:(c.on===undefined)?SZ_DEF.on:!!c.on, z:(z>=16&&z<=20)?z:SZ_DEF.z};
+  return {on:(c.on===undefined)?SZ_DEF.on:!!c.on, z:(z>=18&&z<=20)?z:SZ_DEF.z};
 }
 function _szSaveCfg(patch){try{saveSt({soonZoom:Object.assign(_szCfg(),patch)});}catch(e){}}
 function _szKick(){
