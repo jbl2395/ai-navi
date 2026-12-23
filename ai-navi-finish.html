@@ -207,7 +207,7 @@ body.nav-mode #sky-layer{display:block;}
 body.nav-mode #horizon-dark-blend{display:block;}
 body.nav-mode.night-theme #horizon-dark-blend{background:linear-gradient(to bottom,rgba(0,0,4,0.98) 0%,transparent 100%);}
 body.nav-mode.night-theme #horizon-fog{background:linear-gradient(to top,rgba(50,80,180,0.65) 0%,rgba(30,55,140,0.4) 40%,rgba(20,35,100,0.15) 75%,transparent 100%);}
-body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.76) saturate(1.4) hue-rotate(210deg);}
+body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.575) contrast(1.8) saturate(1.6) hue-rotate(210deg);}
 body.nav-mode.night-theme.night-map-styled #maps-div,body.nav-mode.night-theme.night-map-styled #map3d-container{filter:brightness(0.92) saturate(1.1);}
 #maps-container.on{display:block;}
 /* ★地図下げ: 高さを+190px拡張(下側にはみ出し)→地図の中心=画面中央より95px(≒25mm)下になる。縦横共通 */
@@ -12955,8 +12955,8 @@ function getSkyTheme(lat,lng){
 var RL_NIGHT_RGB=[255,154,31];
 var _rlNightColor=null,_rlNightKey='';
 function _cssFilterRgb(c,P){
-  var q=function(v){return v<0?0:(v>1?1:v);};
-  var r=q(c[0]/255*P.b),g=q(c[1]/255*P.b),b=q(c[2]/255*P.b),s=P.s;
+  var q=function(v){return v<0?0:(v>1?1:v);},K=P.c||1,bc=function(v){return q((q(v/255*P.b)-0.5)*K+0.5);};
+  var r=bc(c[0]),g=bc(c[1]),b=bc(c[2]),s=P.s;
   var r1=q((0.213+0.787*s)*r+(0.715-0.715*s)*g+(0.072-0.072*s)*b),
       g1=q((0.213-0.213*s)*r+(0.715+0.285*s)*g+(0.072-0.072*s)*b),
       b1=q((0.213-0.213*s)*r+(0.715-0.715*s)*g+(0.072+0.928*s)*b);
@@ -12980,7 +12980,7 @@ function _rlSolve(P){
 function _rlNightUpdate(P){
   try{
     var night=!!P&&document.body.classList.contains('night-theme');
-    var key=night?[P.b.toFixed(2),P.s.toFixed(2),P.h].join():'';
+    var key=night?[P.b.toFixed(2),(P.c||1).toFixed(2),P.s.toFixed(2),P.h].join():'';
     if(key===_rlNightKey)return;
     _rlNightKey=key;_rlNightColor=night?_rlSolve(P):null;
     var o,dr=STATE.directionsRenderer;
@@ -12995,9 +12995,9 @@ function _applyMapDim(n){
   var styled=document.body.classList.contains('night-map-styled');
   var f='',P=null;
   if(n>0.002){
-    // ★夜が暗すぎるとの要望で明るくした（旧: 夜スタイルあり 0.85／なし 0.58・彩度1.2）
-    P=styled?{b:1-0.08*n,s:1+0.10*n,h:0}:{b:1-0.24*n,s:1+0.40*n,h:Math.round(210*n)};
-    f='brightness('+P.b.toFixed(3)+') saturate('+P.s.toFixed(3)+')'+(P.h?' hue-rotate('+P.h+'deg)':'');
+    // ★背景の暗さは元(0.58)とほぼ同じまま、contrast で道・文字・建物をはっきりさせる（0.76 は白っぽくぼやけた）
+    P=styled?{b:1-0.08*n,s:1+0.10*n,h:0}:{b:1-0.425*n,c:1+0.80*n,s:1+0.60*n,h:Math.round(210*n)};
+    f='brightness('+P.b.toFixed(3)+')'+(P.c?' contrast('+P.c.toFixed(3)+')':'')+' saturate('+P.s.toFixed(3)+')'+(P.h?' hue-rotate('+P.h+'deg)':'');
   }
   _rlNightUpdate(P);
   var ids=['maps-div','map3d-container'];
