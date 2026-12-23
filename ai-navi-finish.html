@@ -2883,7 +2883,7 @@ function navLogText(filter){
     var a=_navLogLoad()||[],out=[];
     for(var i=0;i<a.length;i++){
       var x=a[i];
-      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|soonzoom|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
+      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|soonzoom|zoombtn|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
       out.push(x.t+' ['+x.tag+'] '+(x.d?JSON.stringify(x.d):''));
     }
     // ★v31(B案): 先頭に重要ログ枠を付ける（走行ログが溢れても消えない分）
@@ -6967,7 +6967,7 @@ function _szKick(){
   }
   if(_SZ.phase===2){ // カメラの追従が止まっている（一時停止など）→ その場で戻す
     _SZ.phase=0;guardProgZoom(Math.max(1000,(STATE._progZoomUntil||0)-Date.now()));
-    try{_SZ.map.setZoom(_SZ.prev);}catch(e){}
+    _rlNudge=true;try{_SZ.map.moveCamera({zoom:_SZ.prev});}catch(e){}
   }
 }
 // 有料道路の入口・出口・料金所付近の分岐か（_tollSpan＝入口〜出口を過ぎた最初の分岐まで）
@@ -7004,7 +7004,7 @@ function _szStart(toll){
     var base=_SZ.phase?_SZ.prev:currentZoom(map,16);
     if(base>=C.z)return;
     if(!_SZ.phase){_SZ.prev=base;_SZ.cur=base;}
-    _SZ.phase=1;_SZ.t=0;_SZ.toll=!!toll;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
+    _rlNudge=true;_SZ.phase=1;_SZ.t=0;_SZ.toll=!!toll;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
     _SZ.key=_SZ.gen+':'+_SZ.step;_SZ.seen=false;_SZ.at=Date.now();_SZ.passAt=0;
     updateScaleDisplay(C.z);
     _navLog('soonzoom',{on:1,toll:toll?1:0,z:C.z,from:Math.round(base*10)/10,step:_SZ.step});
@@ -7016,7 +7016,7 @@ function _szEnd(why){
   if(_SZ.toll)_SZ.done=_SZ.key;
   try{_navLog('soonzoom',{on:0,to:Math.round(_SZ.prev*10)/10,why:why,ms:Date.now()-_SZ.at});}catch(e){}
   if(!STATE.currentMap||STATE.currentMap!==_SZ.map){_SZ.phase=0;return;} // 案内終了・地図の作り直し
-  _SZ.phase=2;_SZ.t=0;
+  _rlNudge=true;_SZ.phase=2;_SZ.t=0;
   if(typeof STATE.userZoom==='number')_SZ.prev=STATE.userZoom;
   updateScaleDisplay(_SZ.prev);
   _szKick();
@@ -7076,7 +7076,9 @@ function routeLineWeight(){
 //   今:   DirectionsRenderer は線を描かず(suppressPolylines)、同じ道筋の Polyline を連動させる。
 //   false で従来の動作に戻る
 var ROUTE_LINE_OWN=true;
-var ROUTE_LINE_MIN_MS=100;   // 拡大率が連続で変わる間、太さを書き換える最短間隔
+var ROUTE_LINE_WAIT_MS=140;  // 拡大率の変化が止まってから太さを書き換えるまで
+//   ★実機(iPhone・停車中)で、50m以上に拡大しても線の太さだけ変わり地図が拡大しないことがあった。
+//     地図の拡大アニメーションの途中で線を書き換えていたのが疑わしいので、必ず止まってから書き換える。
 function newRouteRenderer(opts,color){
   color=color||'#00c8ff';
   var po={strokeColor:color,strokeOpacity:0.88,strokeWeight:routeLineWeight()};
@@ -7099,18 +7101,40 @@ function newRouteRenderer(opts,color){
   return dr;
 }
 // ★現在表示中のルート線の太さをズームに合わせて更新
-var _rlAt=0,_rlTimer=null;
+var _rlTimer=null,_rlNudge=false;
 function refreshRouteLineWeight(){
-  var dr=STATE.directionsRenderer;
-  if(!dr)return;
+  if(_rlTimer)clearTimeout(_rlTimer);
+  _rlTimer=setTimeout(_rlApply,ROUTE_LINE_WAIT_MS);
+}
+function _rlApply(){
+  _rlTimer=null;
   try{
-    var w=routeLineWeight();
-    if(!dr._rlLine){dr.setOptions({preserveViewport:true,suppressMarkers:true,polylineOptions:{strokeColor:dr._rlColor||'#00c8ff',strokeOpacity:0.88,strokeWeight:w}});return;}
-    if(w===dr._rlW)return;
-    var left=ROUTE_LINE_MIN_MS-(Date.now()-_rlAt);
-    if(left>0){if(!_rlTimer)_rlTimer=setTimeout(function(){_rlTimer=null;refreshRouteLineWeight();},left);return;}
-    _rlAt=Date.now();dr._rlW=w;dr._rlLine.setOptions({strokeWeight:w});
+    var dr=STATE.directionsRenderer,w=routeLineWeight();
+    if(dr&&!dr._rlLine)dr.setOptions({preserveViewport:true,suppressMarkers:true,polylineOptions:{strokeColor:dr._rlColor||'#00c8ff',strokeOpacity:0.88,strokeWeight:w}});
+    else if(dr&&w!==dr._rlW){dr._rlW=w;dr._rlLine.setOptions({strokeWeight:w});}
   }catch(e){}
+  if(_rlNudge){_rlNudge=false;_camRedraw();}
+}
+// 停車中は次のカメラ更新が来ないので、ごくわずかに動かして今の拡大率で描き直させる
+function _camRedraw(){
+  var map=STATE.currentMap;
+  if(!map||STATE._camRAF||STATE.userPanActive)return;
+  try{
+    var z=map.getZoom();if(typeof z!=='number')return;
+    guardProgZoom(Math.max(500,(STATE._progZoomUntil||0)-Date.now()));
+    map.moveCamera({zoom:z-0.002});
+    requestAnimationFrame(function(){if(STATE.currentMap===map&&!STATE._camRAF)try{map.moveCamera({zoom:z});}catch(e){}});
+  }catch(e){}
+}
+// ＋−ボタンの拡大率を地図へ。setZoom のアニメーションは使わず、その場で切り替える
+function applyUserZoom(z){
+  STATE.userZoom=z;
+  if(STATE._camTarget)STATE._camTarget.zoom=z;
+  _rlNudge=true;
+  try{STATE.currentMap.moveCamera({zoom:z});}catch(e){try{STATE.currentMap.setZoom(z);}catch(_e){}}
+  refreshRouteLineWeight();
+  updateScaleDisplay(z);saveSt({savedZoom:z});
+  setTimeout(function(){try{_navLog('zoombtn',{z:z,map:Math.round(STATE.currentMap.getZoom()*100)/100,rt:String(STATE.currentMap.getRenderingType()),cam:STATE._camTarget?1:0});}catch(e){}},700);
 }
 
 function attachInteractionListeners(map){
@@ -12507,8 +12531,8 @@ function _szStep(d){
   if(_SZ.phase!==1)return false;
   _SZ.z=Math.min(ZOOM_MAX,Math.max(ZOOM_MIN,Math.round(_SZ.z)+d));updateScaleDisplay(_SZ.z);_SZ.t=0;_szKick();return true;
 }
-function onZoomOut(){if(!STATE.currentMap)return;if(_szStep(-1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.max(ZOOM_MIN,z-1);STATE.userZoom=newZ;if(STATE._camTarget)STATE._camTarget.zoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
-function onZoomIn(){if(!STATE.currentMap)return;if(_szStep(1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.min(ZOOM_MAX,z+1);STATE.userZoom=newZ;if(STATE._camTarget)STATE._camTarget.zoom=newZ;try{STATE.currentMap.setZoom(newZ);}catch(e){}updateScaleDisplay(newZ);saveSt({savedZoom:newZ});}
+function onZoomOut(){if(!STATE.currentMap)return;if(_szStep(-1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.max(ZOOM_MIN,z-1);applyUserZoom(newZ);}
+function onZoomIn(){if(!STATE.currentMap)return;if(_szStep(1))return;var z=currentZoom(STATE.currentMap,16);var newZ=Math.min(ZOOM_MAX,z+1);applyUserZoom(newZ);}
 function setViewportForMap(enable){}
 
 function showNavUI(dest,mode,tagText){
