@@ -4601,7 +4601,7 @@ function liveOnMessage(txt){
     LIVE._userRaw=((LIVE._userRaw||'')+sc.inputTranscription.text).slice(-200);
     LIVE.userText=liveFixYesTranscript(LIVE._userRaw); // ★「はい」がギリシャ文字等（Χάι など）で文字起こしされる時は「はい」にする
     if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2){ LIVE._userHeardAt=Date.now(); LIVE._candPickWait=false; } // ユーザーが実際に話した（候補を選ぶ待ちも終わり）
-    try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
+    try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1 && !LIVE_FOREIGN_RE.test(_liveCore(LIVE.userText))) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
     LIVE.lastActivity=Date.now();
@@ -5994,16 +5994,31 @@ function txtEnabled(){ return !!(STATE.geminiApiKey||loadSt().geminiKey); }
 //   条件: 質問で終わる／ユーザーが話した後／検索候補か経由ルート案がある／確認の言い回し
 // ★「はい」の文字起こしが日本語にならず、ギリシャ文字・キリル文字・ローマ字（Χάι／Хай／Hai 等）になることがある。
 //   日本語を含まない短い発話だけを「はい」に直す（表示と「はい」の判定の両方に使う）
+// 日本語・ローマ字・数字以外の文字（アラビア・ギリシャ・キリル・ハングル・タミル等すべて）。結合文字・方向制御も含む
+var LIVE_FOREIGN_RE=/(?:(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々〆])[\p{L}\p{M}]|[\u200b-\u200f\u202a-\u202e\u2060-\u206f\u061c\ufeff])+/u;
+// 「いいえ」に聞こえる／「いいえ」の意味の外国語。これは「はい」にしない（لا / إييه / 아니 / 이이에 / нет / ииэ / όχι / ίιε）
+var LIVE_FOREIGN_NO_RE=/^(لا+|لأ|[اإأآ]?ي{2,}[اإأهةئعء]*|[اإأآ]ي[هةئع]|아니.*|이+에|нет|и+[еэ]|όχι|οχι|[ίιΙ]+[εέ])$/i;
+function _liveCore(t){ return String(t||'').replace(/[\s　\p{P}\p{S}\u200b-\u200f\u202a-\u202e\u2060-\u206f\u061c\ufeff]/gu,''); }
 function liveFixYesTranscript(raw){
-  var t=String(raw||''), core=t.replace(/[\s　。、．，.,!?！？…・'"「」\u060c\u061f\u06d4\u200c-\u200f-]/g,''); // アラビア文字の読点・疑問符・方向制御文字も除く
-  if(!core || /[\u3040-\u30ff\u3400-\u9fff]/.test(core)) return t; // 日本語が入っていればそのまま
-  // ギリシャ・キリル・アラビア（هاي 等）・ヘブライ・タイ・デーヴァナーガリー・ハングル（하이）など、日本語以外の文字
-  var foreign=/[\u0370-\u03ff\u1f00-\u1fff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff\u0900-\u097f\u0e00-\u0e7f\u1100-\u11ff\uac00-\ud7af]/.test(core);
-  if((foreign && core.length<=6) || /^(h?ai+|hay|hi)$/i.test(core)){
-    try{ if(LIVE._yesFixLog!==t){ LIVE._yesFixLog=t; _navLog('yes-fix',{t:t.slice(0,12)}); } }catch(e){}
-    return 'はい';
+  var t=String(raw||''), core=_liveCore(t);
+  if(!core) return t;
+  var out=t;
+  if(LIVE_FOREIGN_RE.test(core)){
+    if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(core)){
+      // 日本語を含まない: 確認の返事を待っている時は長めの書き起こし（「はい、はい」等）も「はい」とみなす
+      if(LIVE_FOREIGN_NO_RE.test(core)) out='いいえ';
+      else if(core.length<=(LIVE._confirm?14:6)) out='はい';
+    }else{
+      // 日本語に外国の文字が混ざった: 末尾の短い分は「はい」、それ以外は取り除く
+      var tail=t.match(new RegExp('(?:'+LIVE_FOREIGN_RE.source+'[\\s\\p{P}]*)+$','u')), body=tail?t.slice(0,tail.index):t;
+      out=body.replace(new RegExp(LIVE_FOREIGN_RE.source,'gu'),'');
+      if(tail){ var tc=_liveCore(tail[0]); if(tc) out+=LIVE_FOREIGN_NO_RE.test(tc)?'いいえ':(tc.length<=14?'はい':''); }
+    }
+  }else if(/^(h?ai+|hay|hi)$/i.test(core)) out='はい';
+  if(out!==t || LIVE_FOREIGN_RE.test(core)){
+    try{ if(LIVE._yesFixLog!==t){ LIVE._yesFixLog=t; _navLog('yes-fix',{t:t.slice(-24),o:out.slice(-12)}); } }catch(e){}
   }
-  return t;
+  return out;
 }
 function liveIsConfirmAsk(t){
   t=String(t||'');
