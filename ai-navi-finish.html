@@ -12952,25 +12952,28 @@ function getSkyTheme(lat,lng){
 //   夜スタイル(青系)が当たっている時は元CSSと同じく控えめのフィルタにする。
 // ★夜のルート線は明るいオレンジ。地図には色相を回すフィルタが掛かることがあり、普通にオレンジを
 //   指定すると青く見えてしまうので、「フィルタを通した後にオレンジに見える色」を逆算して塗る。
-var RL_NIGHT_RGB=[255,154,31];
+//   ★iPhone(Safari)はフィルタの途中の値を0〜1に切り詰めない（実機の画面で確認: 計算上のオレンジが赤く出ていた）。
+//     切り詰める場合・しない場合の両方で同じ色になる元の色を選ぶ。
+var RL_NIGHT_RGB=[215,118,38];
 var _rlNightColor=null,_rlNightKey='';
-function _cssFilterRgb(c,P){
-  var q=function(v){return v<0?0:(v>1?1:v);},K=P.c||1,bc=function(v){return q((q(v/255*P.b)-0.5)*K+0.5);};
+function _cssFilterRgb(c,P,raw){
+  var lim=function(v){return v<0?0:(v>1?1:v);},q=raw?function(v){return v;}:lim,K=P.c||1,bc=function(v){return q((q(v/255*P.b)-0.5)*K+0.5);};
   var r=bc(c[0]),g=bc(c[1]),b=bc(c[2]),s=P.s;
   var r1=q((0.213+0.787*s)*r+(0.715-0.715*s)*g+(0.072-0.072*s)*b),
       g1=q((0.213-0.213*s)*r+(0.715+0.285*s)*g+(0.072-0.072*s)*b),
       b1=q((0.213-0.213*s)*r+(0.715-0.715*s)*g+(0.072+0.928*s)*b);
   var a=P.h*Math.PI/180,C=Math.cos(a),S=Math.sin(a);
   return [
-    q((0.213+C*0.787-S*0.213)*r1+(0.715-C*0.715-S*0.715)*g1+(0.072-C*0.072+S*0.928)*b1)*255,
-    q((0.213-C*0.213+S*0.143)*r1+(0.715+C*0.285+S*0.140)*g1+(0.072-C*0.072-S*0.283)*b1)*255,
-    q((0.213-C*0.213-S*0.787)*r1+(0.715-C*0.715+S*0.715)*g1+(0.072+C*0.928+S*0.072)*b1)*255];
+    lim((0.213+C*0.787-S*0.213)*r1+(0.715-C*0.715-S*0.715)*g1+(0.072-C*0.072+S*0.928)*b1)*255,
+    lim((0.213-C*0.213+S*0.143)*r1+(0.715+C*0.285+S*0.140)*g1+(0.072-C*0.072-S*0.283)*b1)*255,
+    lim((0.213-C*0.213-S*0.787)*r1+(0.715-C*0.715+S*0.715)*g1+(0.072+C*0.928+S*0.072)*b1)*255];
 }
 function _rlSolve(P){
   var T=RL_NIGHT_RGB,best=null,be=1e9;
   var tryC=function(r,g,b){
     if(r<0||g<0||b<0||r>255||g>255||b>255)return;
-    var o=_cssFilterRgb([r,g,b],P),e=0;for(var i=0;i<3;i++)e+=(o[i]-T[i])*(o[i]-T[i]);
+    var o=_cssFilterRgb([r,g,b],P),w=_cssFilterRgb([r,g,b],P,true),e=0;
+    for(var i=0;i<3;i++)e+=(o[i]-T[i])*(o[i]-T[i])+(w[i]-T[i])*(w[i]-T[i]);
     if(e<be){be=e;best=[r,g,b];}
   };
   for(var r=0;r<=255;r+=17)for(var g=0;g<=255;g+=17)for(var b=0;b<=255;b+=17)tryC(r,g,b);
