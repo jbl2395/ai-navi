@@ -6055,6 +6055,7 @@ function homeAnswer(text, ask, dim){
   var sb=document.getElementById('send-btn'); if(sb) sb.classList.remove('show');
 }
 function homeAnswerClear(){
+  txtAskStop();
   var box=document.getElementById('input-box'); if(box) box.classList.remove('answer');
   var y=document.getElementById('yes-btn'); if(y) y.classList.remove('show');
   try{ onInput(); }catch(e){}
@@ -6071,7 +6072,7 @@ function onAnswerTap(){
   try{ onInput(); }catch(e){}
 }
 // 入力欄にフォーカスが入った時も録音は止める
-function onDestFocus(){ if(LIVE.active && !LIVE.isNav) liveHandoverToText(); }
+function onDestFocus(){ txtAskStop(); if(LIVE.active && !LIVE.isNav) liveHandoverToText(); }
 
 // 「はい」ボタン
 function onYesBtn(){
@@ -6212,7 +6213,30 @@ function txtSystemPrompt(){
    +(cands?('\n直前の検索候補(candidate_id): '+cands):'');
 }
 
+// ★TXT_ASK_SAY: 文字入力の時、入力窓に出した質問（「〇〇でよろしいですか？」）をそのままTTSで読む
+//   マイク会話中はAI自身が話すので対象外。false で従来（画面表示だけ）に戻る
+var TXT_ASK_SAY_ENABLE=true;
+function txtAskSay(text){
+  if(!TXT_ASK_SAY_ENABLE||LIVE.active||STATE.navActive) return;
+  try{
+    var t=String(text||'').replace(/[*#`]/g,'').trim().replace(/\s*\n\s*/g,'、');
+    if(!t) return;
+    speakTTSOnly(t); TXT._askSeq=STATE._speakSeq;
+    _navLog('txt-say',{t:t.slice(0,30)});
+  }catch(e){}
+}
+// 答えた・打ち直した・マイクを押した時は、読み上げの途中でも止める（別の発話が始まっていれば触らない）
+function txtAskStop(){
+  if(!TXT._askSeq) return;
+  var mine=TXT._askSeq===STATE._speakSeq; TXT._askSeq=0;
+  if(!mine) return;
+  STATE._speakSeq++; // 取得中の音声も鳴らさない
+  try{ if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){ _ttsStopOurs(); _unlockedAudio.pause(); } }catch(e){}
+  try{ if(window.speechSynthesis) speechSynthesis.cancel(); }catch(e){}
+}
+
 function txtSubmit(text){
+  txtAskStop();
   // ★M: 候補の一覧が出ている時の「〇〇にして」「2番目」はアプリで決める
   try{ if(LIVE_SEARCH_ENABLE && !LIVE.active && LIVE._candsAt && Date.now()-LIVE._candsAt<CAND_PICK_TTL_MS){
     var _pt=candPickFromText(text, true);
@@ -6249,6 +6273,7 @@ function txtStep(seq, depth){
       try{ if(TXT._candSay && candListShown()){ var _cs=TXT._candSay; TXT._candSay=''; TXT.history.push({role:'model', parts:[{text:_cs}]}); homeAnswer(_cs, false); try{ speakTTSOnly(_cs); }catch(e){} return; } }catch(e){}
       TXT.history.push({role:'model', parts:[{text:text}]});
       homeAnswer(text.trim(), _txtIsQuestion(text.trim()) && !(LIVE_SEARCH_ENABLE && /どれ|どちら|何番/.test(text) && (LIVE.cands||[]).length>1)); // ★L: 「どれにしますか」は一覧から選ぶので「はい」は出さない
+      if(_txtIsQuestion(text.trim())) txtAskSay(text);
       return;
     }
     // 関数呼び出し: モデルの返答はそのまま履歴に残す（思考の署名を保つため）
@@ -6330,6 +6355,7 @@ function txtStep(seq, depth){
 // ============================================================
 function onHomeMicBtn(){
   unlockAudio();
+  txtAskStop();
   if(liveMicButton(false)) return; // ★Live API: 有効ならリアルタイム会話（タップで接続／もう一度で切断）
   // Geminiキーがあればチャットモード、なければ従来動作
   var geminiKey = STATE.geminiApiKey || loadSt().geminiKey || '';
