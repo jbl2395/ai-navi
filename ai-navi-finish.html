@@ -207,8 +207,8 @@ body.nav-mode #sky-layer{display:block;}
 body.nav-mode #horizon-dark-blend{display:block;}
 body.nav-mode.night-theme #horizon-dark-blend{background:linear-gradient(to bottom,rgba(0,0,4,0.98) 0%,transparent 100%);}
 body.nav-mode.night-theme #horizon-fog{background:linear-gradient(to top,rgba(50,80,180,0.65) 0%,rgba(30,55,140,0.4) 40%,rgba(20,35,100,0.15) 75%,transparent 100%);}
-body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.58) saturate(1.2) hue-rotate(210deg);}
-body.nav-mode.night-theme.night-map-styled #maps-div,body.nav-mode.night-theme.night-map-styled #map3d-container{filter:brightness(0.85) saturate(1.1);}
+body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.76) saturate(1.4) hue-rotate(210deg);}
+body.nav-mode.night-theme.night-map-styled #maps-div,body.nav-mode.night-theme.night-map-styled #map3d-container{filter:brightness(0.92) saturate(1.1);}
 #maps-container.on{display:block;}
 /* ★地図下げ: 高さを+190px拡張(下側にはみ出し)→地図の中心=画面中央より95px(≒25mm)下になる。縦横共通 */
 #maps-div{width:100%;height:calc(100% + 190px);}
@@ -694,17 +694,26 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     <div class="sett-row">
       <div class="sett-lbl">
         <div class="sett-lbl-main">「まもなく」と同時に拡大する</div>
-        <div class="sett-lbl-sub">看板が消えたら元の拡大率に戻ります。有料道路の入口・出口・料金所付近の分岐では、時速50km以下に落ちてから拡大します</div>
+        <div class="sett-lbl-sub">看板（青・緑）が消えたら元の拡大率に戻ります</div>
       </div>
       <div class="tog on" id="tog-soonzoom" onclick="toggleSoonZoom()"></div>
     </div>
     <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">拡大率</div>
-      <div class="sett-lbl-sub">数字が小さいほど大きく拡大します。すでにこれより拡大している時はそのままです</div>
+      <div class="sett-lbl-main" style="margin-bottom:6px;">一般道路の拡大率</div>
+      <div class="sett-lbl-sub">有料道路に入る時・出る時もこの拡大率です。数字が小さいほど大きく拡大します。すでにこれより拡大している時はそのままです</div>
       <div class="sel-btns" id="soonzoom-btns">
         <button class="sel-btn sel" data-z="20" onclick="setSoonZoom(20)">5m</button>
         <button class="sel-btn" data-z="19" onclick="setSoonZoom(19)">10m</button>
         <button class="sel-btn" data-z="18" onclick="setSoonZoom(18)">20m</button>
+      </div>
+    </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">有料道路の拡大率</div>
+      <div class="sett-lbl-sub">有料道路を走っている間の分岐で使います</div>
+      <div class="sel-btns" id="soonzoom-tbtns">
+        <button class="sel-btn" data-z="20" onclick="setSoonZoomToll(20)">5m</button>
+        <button class="sel-btn sel" data-z="19" onclick="setSoonZoomToll(19)">10m</button>
+        <button class="sel-btn" data-z="18" onclick="setSoonZoomToll(18)">20m</button>
       </div>
     </div>
   </div>
@@ -2883,7 +2892,7 @@ function navLogText(filter){
     var a=_navLogLoad()||[],out=[];
     for(var i=0;i<a.length;i++){
       var x=a[i];
-      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|soonzoom|zoombtn|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
+      if(filter==='dr'&&!/^(dr-|tun-|reroute|rejoin|harvest|headprobe|headvia|headsrc|head0|head-|dispsnap|tnl-|turnname|alive|boot|nav-|jserr|jsrej|net|life|pshow|soonadj|soonzoom|nightmap|zoombtn|leadadj|soonskip|stepadv|resume-|backnear|xsign|uturn-|yomi-)/.test(x.tag))continue;
       out.push(x.t+' ['+x.tag+'] '+(x.d?JSON.stringify(x.d):''));
     }
     // ★v31(B案): 先頭に重要ログ枠を付ける（走行ログが溢れても消えない分）
@@ -6954,25 +6963,25 @@ function guardProgZoom(ms){STATE._progZoomUntil=Date.now()+(ms||2500);}
 //   ・一時的な拡大なので userZoom / savedZoom（ユーザーの拡大率）には一切書かない。
 //     カメラの目標(_camTarget.zoom)も元の拡大率のままで、camStep が描く直前にだけ差し替える。
 //   ・拡大中に ＋− やピンチで変えた分も一時的なもの。看板が消えれば元の拡大率へ戻る。
-//   ・有料道路の入口/出口/料金所付近の分岐は、発話ではなく「分岐の手前 SZ_TOLL_M ＋ 速度 SZ_TOLL_KMH 以下」で
-//     拡大する（_szTollTick が毎fix判定）。本線を高速で走っている間は拡大せず、減速した時点で拡大する。
-//     途中で SZ_TOLL_OUT_KMH を超えたら戻す。
+//   ・緑の看板（有料道路の入口・出口・途中の分岐）でも拡大する。速度は条件にしない。
+//     「まもなく」の発話に加え、発話が省かれた時の保険として分岐の手前でも始める（_szTollTick が毎fix判定）。
+//   ・拡大率は2種類: 有料道路を走行中＝tz ／ それ以外（一般道から入る時・有料道路から出る時を含む）＝z。
 //   ・元の拡大率が設定と同じか、それより大きい時は何もしない（引くことはしない）。
 //   ・看板を出さない設定の時などは、曲がり終わり(＋SZ_PASS_MS)で戻す。
 // ============================================================
-var SZ_DEF={on:true,z:20};     // 20=5m 19=10m 18=20m（設定で選べるのはこの3つ）
+var SZ_DEF={on:true,z:20,tz:19};     // 20=5m 19=10m 18=20m（設定で選べるのはこの3つ）
 var SZ_PASS_MS=3500;           // 看板が一度も出なかった時、曲がってから戻すまで
 var SZ_MAX_MS=45000;           // 同・曲がらないまま戻すまで
 var SZ_TAU_MS=160;             // 拡大/縮小のなめらかさ（時定数。約0.8秒で終わる。フレーム数に依存しない）
 var SZ_TOLL_M=110;             // 有料道路の出口・料金所付近の分岐: 手前この距離から
 var SZ_TOLL_IN_M=90;           // 同・入口（「まもなく」の発話 enterSoon と同じ距離）
-var SZ_TOLL_KMH=50;            // 同・この速度以下で拡大する
-var SZ_TOLL_OUT_KMH=70;        // 同・この速度を超えたら戻す
-var _SZ={toll:false,done:'',phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen:false,at:0,passAt:0,map:null,t:0}; // phase 0=なし 1=拡大中 2=戻し中
+var SZ_TOLL_SAY_M=160;         // 同・発話で始める時の上限距離（出口は150m手前で言う。ランプの1km手前の「まもなく」では拡大しない）
+var SZ_SIGN_GAP_MS=1200;       // 曲がる前に看板が差し替わる間、消えたとみなさない時間
+var _SZ={toll:false,done:'',phase:0,z:20,cur:0,prev:16,key:'',gen:0,step:-1,seen:false,at:0,passAt:0,map:null,t:0,hideAt:0,dKey:'',d:0}; // phase 0=なし 1=拡大中 2=戻し中
 function _szCfg(){
   var c={};try{c=loadSt().soonZoom||{};}catch(e){}
-  var z=Number(c.z);
-  return {on:(c.on===undefined)?SZ_DEF.on:!!c.on, z:(z>=18&&z<=20)?z:SZ_DEF.z};
+  var z=Number(c.z),tz=Number(c.tz);
+  return {on:(c.on===undefined)?SZ_DEF.on:!!c.on, z:(z>=18&&z<=20)?z:SZ_DEF.z, tz:(tz>=18&&tz<=20)?tz:SZ_DEF.tz};
 }
 function _szSaveCfg(patch){try{saveSt({soonZoom:Object.assign(_szCfg(),patch)});}catch(e){}}
 function _szKick(){
@@ -6992,37 +7001,52 @@ function _szIsToll(st){
   var prev=STATE.routeSteps[STATE.stepIdx]; // 料金所・出口を抜けた直後の分岐
   return !!prev&&(_xsTollStep(prev)||_xsIsGate(prev)||_xsIsTollExit(prev));
 }
-// 実fixごとに呼ぶ。d=次の分岐までの距離、spd=m/s（取れない時は null）
-function _szTollTick(d,st,isTurn,isFork,spd){
+// 有料道路を走っている最中の分岐か。入口（まだ一般道）と出口（一般道へ出る）は含めない
+function _szOnToll(st){
+  if(!STATE._routeHasToll||!st||_xsIsTollExit(st))return false;
+  var R=STATE.routeSteps,i=STATE.stepIdx;
+  while(i>0&&_xsIsGate(R[i]))i--; // 料金所は、その前がどちらだったかで決める
+  var c=R[i],p=R[i-1];
+  if(!c||_xsIsTollExit(c))return false;
+  if(_xsTollStep(c))return true;
+  return !!p&&_xsTollStep(p)&&!_xsIsTollExit(p)&&_xsTollStep(st); // 有料区間に挟まれた、表記の無い区間
+}
+// 実fixごとに呼ぶ。d=次の分岐までの距離
+function _szTollTick(d,st,isTurn,isFork){
   try{
-    if(!_szIsToll(st))return;
-    var kmh=(typeof spd==='number'&&spd>=0)?spd*3.6:0;
-    if(_SZ.phase===1&&_SZ.toll&&kmh>SZ_TOLL_OUT_KMH){_szEnd('speed');return;}
-    if(kmh>SZ_TOLL_KMH||!(d>0))return;
-    if(/merge/.test(st.maneuver||''))return; // 合流は曲がり先を選ばないので対象外
-    var ent=_xsIsEntrance(st);
-    if(!(isTurn||isFork||ent||_xsIsTollExit(st)||/fork|ramp|keep|slight/.test(st.maneuver||'')))return;
-    if(d>(ent?SZ_TOLL_IN_M:SZ_TOLL_M))return;
     var key=(STATE._routeGen||0)+':'+STATE.stepIdx;
+    _SZ.dKey=key;_SZ.d=d;
+    if(!_szIsToll(st)||!(d>0))return;
+    if(/merge/.test(st.maneuver||''))return; // 合流は曲がり先を選ばないので対象外
+    var ent=_xsIsEntrance(st)&&!_szOnToll(st);
+    if(!(isTurn||isFork||ent||_xsIsTollExit(st)||/fork|ramp|keep|slight/.test(st.maneuver||'')))return;
+    var lim=ent?SZ_TOLL_IN_M:SZ_TOLL_M;
+    if(!ent&&isTurn&&STATE._soonAdjM>0)lim=Math.min(lim,STATE._soonAdjM); // 「まもなく」と同じ距離
+    if(d>lim)return;
     if(_SZ.done===key||(_SZ.phase===1&&_SZ.key===key))return; // 同じ分岐で拡大と復帰を繰り返さない
     _szStart(true);
   }catch(e){}
 }
-function _szStart(toll){
+// tick=true: _szTollTick から。false: 「まもなく」の発話から
+function _szStart(tick){
   try{
     var C=_szCfg(),map=STATE.currentMap;
     if(!C.on||!map||!STATE.navActive||!STATE.navStarted||STATE.navPaused||STATE.freeRoamMode||STATE.userPanActive)return;
     if(document.body.classList.contains('walk-mode'))return;
     if(!STATE._camTarget)return;
     var st=STATE.routeSteps&&STATE.routeSteps[STATE.stepIdx+1];
-    if(!st||(!toll&&_szIsToll(st)))return; // 有料道路まわりは _szTollTick に任せる
+    if(!st)return;
+    var toll=_szIsToll(st),key=(STATE._routeGen||0)+':'+STATE.stepIdx;
+    if(toll&&!tick&&!(_SZ.dKey===key&&_SZ.d>0&&_SZ.d<=SZ_TOLL_SAY_M&&!/merge/.test(st.maneuver||'')))return;
+    if(_SZ.phase===1&&_SZ.key===key)return;
+    var onT=_szOnToll(st),Z=onT?C.tz:C.z;
     var base=_SZ.phase?_SZ.prev:currentZoom(map,16);
-    if(base>=C.z)return;
+    if(base>=Z){if(_SZ.phase===1)_szEnd('next');return;}
     if(!_SZ.phase){_SZ.prev=base;_SZ.cur=base;}
-    _rlNudge=true;_SZ.phase=1;_SZ.t=0;_SZ.toll=!!toll;_SZ.z=C.z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
+    _rlNudge=true;_SZ.phase=1;_SZ.t=0;_SZ.toll=toll;_SZ.hideAt=0;_SZ.z=Z;_SZ.map=map;_SZ.gen=STATE._routeGen||0;_SZ.step=STATE.stepIdx;
     _SZ.key=_SZ.gen+':'+_SZ.step;_SZ.seen=false;_SZ.at=Date.now();_SZ.passAt=0;
-    updateScaleDisplay(C.z);
-    _navLog('soonzoom',{on:1,toll:toll?1:0,z:C.z,from:Math.round(base*10)/10,step:_SZ.step});
+    updateScaleDisplay(Z);
+    _navLog('soonzoom',{on:1,toll:toll?1:0,rd:onT?'toll':'road',by:tick?'d':'say',z:Z,from:Math.round(base*10)/10,step:_SZ.step});
     _szKick();
   }catch(e){}
 }
@@ -7066,8 +7090,16 @@ setInterval(function(){
   if(_SZ.phase!==1)return;
   try{
     if(STATE.currentMap!==_SZ.map||!STATE.navActive||!STATE.navStarted||STATE.navPaused||STATE._zoomKeep){_szEnd('nav');return;}
-    if(_XS.shown&&(_XS.key===_SZ.key||String(_XS.key).indexOf('band:'+_SZ.key+':')===0)){_SZ.seen=true;return;}
-    if(_SZ.seen){_szEnd('sign');return;}
+    // 'soon'＝発話と同時に出す看板。同じ分岐のものなら「看板が出ている」とみなす
+    //   （実走: 緑の看板で拡大した1.1秒後に「まもなく」の看板へ差し替わり、消えたと誤判定して戻っていた）
+    var SS=STATE._xsSoonSign;
+    if(_XS.shown&&(_XS.key===_SZ.key||String(_XS.key).indexOf('band:'+_SZ.key+':')===0||
+       (_XS.key==='soon'&&SS&&(SS.gen+':'+SS.step)===_SZ.key))){_SZ.seen=true;_SZ.hideAt=0;return;}
+    if(_SZ.seen){
+      if(!_SZ.hideAt)_SZ.hideAt=Date.now();
+      if((STATE._routeGen||0)===_SZ.gen&&STATE.stepIdx===_SZ.step&&!STATE.rerouteInProgress&&Date.now()-_SZ.hideAt<SZ_SIGN_GAP_MS)return;
+      _szEnd('sign');return;
+    }
     if((STATE._routeGen||0)!==_SZ.gen){_szEnd('gen');return;}
     var now=Date.now();
     if(STATE.stepIdx!==_SZ.step){if(!_SZ.passAt)_SZ.passAt=now;if(now-_SZ.passAt>=SZ_PASS_MS)_szEnd('pass');}
@@ -7101,7 +7133,7 @@ function newRouteRenderer(opts,color){
   dr._rlColor=color;
   if(!ROUTE_LINE_OWN)return dr;
   try{
-    var ln=new google.maps.Polyline({strokeColor:color,strokeOpacity:0.88,strokeWeight:po.strokeWeight,clickable:false,map:opts.map||null});
+    var ln=new google.maps.Polyline(Object.assign(_rlStroke(color),{strokeWeight:po.strokeWeight,clickable:false,map:opts.map||null}));
     var setMap0=dr.setMap,setDir0=dr.setDirections;
     dr.setMap=function(m){setMap0.call(dr,m);ln.setMap(m||null);refreshRouteLineWeight();};
     dr.setDirections=function(res){
@@ -10210,7 +10242,7 @@ function zoomToDriverView(map,origin,onComplete){
   var done=false;var listener=google.maps.event.addListenerOnce(map,'idle',function(){
     if(done)return;done=true;
     if(document.body.classList.contains('night-theme')){
-      programmaticSetOptions(map,{styles:[{elementType:'geometry',stylers:[{color:'#1a2560'}]},{elementType:'labels.text.stroke',stylers:[{color:'#0a1040'}]},{elementType:'labels.text.fill',stylers:[{color:'#8aa8ff'}]},{featureType:'road',elementType:'geometry',stylers:[{color:'#3545b0'}]},{featureType:'road.highway',elementType:'geometry',stylers:[{color:'#5065d0'}]},{featureType:'water',elementType:'geometry',stylers:[{color:'#0a1850'}]}]});
+      programmaticSetOptions(map,{styles:[{elementType:'geometry',stylers:[{color:'#2c3d80'}]},{elementType:'labels.text.stroke',stylers:[{color:'#0a1040'}]},{elementType:'labels.text.fill',stylers:[{color:'#b8caff'}]},{featureType:'road',elementType:'geometry',stylers:[{color:'#5a6cd0'}]},{featureType:'road.highway',elementType:'geometry',stylers:[{color:'#7f92ee'}]},{featureType:'water',elementType:'geometry',stylers:[{color:'#16357f'}]}]});
       document.body.classList.add('night-map-styled');
       try{_skyDimRefresh();}catch(_e){} // ★v48
     }else{
@@ -11640,7 +11672,7 @@ function startGpsTracking(map,destGeo,fromStepIdx){
         var aheadIsFork=lookAheadStep?isFork(lookAheadStep):false;
         // ★v38(純追加): 交差点看板の更新（表示/非表示の判断は _xsTick に集約）
         try{_xsTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork);}catch(_xst){}
-        if(!pos._dr)_szTollTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork,pos.coords.speed); // ★SOON_ZOOM
+        if(!pos._dr)_szTollTick(distToNext,lookAheadStep,aheadIsTurn,aheadIsFork); // ★SOON_ZOOM
         // ★v36(4): 「〇〇キロ以上道なりです」は残り距離で判定する（_straightSayTick へ集約）
         _straightSayTick(cur,false);
         // ★ 案内発話（700m/300m/まもなく/直前）— 例外が出ても後段の moveCamera(地図追従)を止めない
@@ -12918,14 +12950,56 @@ function getSkyTheme(lat,lng){
 
 // ★v48: 地図の暗さも段階ではなく連続に。n=0(昼)〜1(夜)。
 //   夜スタイル(青系)が当たっている時は元CSSと同じく控えめのフィルタにする。
+// ★夜のルート線は明るいオレンジ。地図には色相を回すフィルタが掛かることがあり、普通にオレンジを
+//   指定すると青く見えてしまうので、「フィルタを通した後にオレンジに見える色」を逆算して塗る。
+var RL_NIGHT_RGB=[255,154,31];
+var _rlNightColor=null,_rlNightKey='';
+function _cssFilterRgb(c,P){
+  var q=function(v){return v<0?0:(v>1?1:v);};
+  var r=q(c[0]/255*P.b),g=q(c[1]/255*P.b),b=q(c[2]/255*P.b),s=P.s;
+  var r1=q((0.213+0.787*s)*r+(0.715-0.715*s)*g+(0.072-0.072*s)*b),
+      g1=q((0.213-0.213*s)*r+(0.715+0.285*s)*g+(0.072-0.072*s)*b),
+      b1=q((0.213-0.213*s)*r+(0.715-0.715*s)*g+(0.072+0.928*s)*b);
+  var a=P.h*Math.PI/180,C=Math.cos(a),S=Math.sin(a);
+  return [
+    q((0.213+C*0.787-S*0.213)*r1+(0.715-C*0.715-S*0.715)*g1+(0.072-C*0.072+S*0.928)*b1)*255,
+    q((0.213-C*0.213+S*0.143)*r1+(0.715+C*0.285+S*0.140)*g1+(0.072-C*0.072-S*0.283)*b1)*255,
+    q((0.213-C*0.213-S*0.787)*r1+(0.715-C*0.715+S*0.715)*g1+(0.072+C*0.928+S*0.072)*b1)*255];
+}
+function _rlSolve(P){
+  var T=RL_NIGHT_RGB,best=null,be=1e9;
+  var tryC=function(r,g,b){
+    if(r<0||g<0||b<0||r>255||g>255||b>255)return;
+    var o=_cssFilterRgb([r,g,b],P),e=0;for(var i=0;i<3;i++)e+=(o[i]-T[i])*(o[i]-T[i]);
+    if(e<be){be=e;best=[r,g,b];}
+  };
+  for(var r=0;r<=255;r+=17)for(var g=0;g<=255;g+=17)for(var b=0;b<=255;b+=17)tryC(r,g,b);
+  for(var st=8;st>=1;st=st>>1){var c=best;for(var x=-1;x<=1;x++)for(var y=-1;y<=1;y++)for(var z=-1;z<=1;z++)tryC(c[0]+x*st,c[1]+y*st,c[2]+z*st);}
+  return '#'+best.map(function(v){return ('0'+v.toString(16)).slice(-2);}).join('');
+}
+function _rlNightUpdate(P){
+  try{
+    var night=!!P&&document.body.classList.contains('night-theme');
+    var key=night?[P.b.toFixed(2),P.s.toFixed(2),P.h].join():'';
+    if(key===_rlNightKey)return;
+    _rlNightKey=key;_rlNightColor=night?_rlSolve(P):null;
+    var o,dr=STATE.directionsRenderer;
+    if(dr&&dr._rlLine){o=_rlStroke(dr._rlColor);dr._rlLine.setOptions(o);}
+    if(WALK.poly)WALK.poly.setOptions(_rlStroke('#00c8ff'));
+    _navLog('nightmap',{on:night?1:0,styled:P&&!P.h?1:0,f:key,c:_rlNightColor||''});
+  }catch(e){}
+}
+// ルート線の色（夜はオレンジ、昼は day の色）
+function _rlStroke(day){return _rlNightColor?{strokeColor:_rlNightColor,strokeOpacity:1}:{strokeColor:day,strokeOpacity:0.88};}
 function _applyMapDim(n){
   var styled=document.body.classList.contains('night-map-styled');
-  var f='';
+  var f='',P=null;
   if(n>0.002){
-    f=styled
-      ?('brightness('+(1-0.15*n).toFixed(3)+') saturate('+(1+0.10*n).toFixed(3)+')')
-      :('brightness('+(1-0.42*n).toFixed(3)+') saturate('+(1+0.20*n).toFixed(3)+') hue-rotate('+Math.round(210*n)+'deg)');
+    // ★夜が暗すぎるとの要望で明るくした（旧: 夜スタイルあり 0.85／なし 0.58・彩度1.2）
+    P=styled?{b:1-0.08*n,s:1+0.10*n,h:0}:{b:1-0.24*n,s:1+0.40*n,h:Math.round(210*n)};
+    f='brightness('+P.b.toFixed(3)+') saturate('+P.s.toFixed(3)+')'+(P.h?' hue-rotate('+P.h+'deg)':'');
   }
+  _rlNightUpdate(P);
   var ids=['maps-div','map3d-container'];
   for(var i=0;i<ids.length;i++){var el=document.getElementById(ids[i]);if(el)el.style.filter=f;}
 }
@@ -13214,7 +13288,7 @@ WALK._attachZoomSave=function(map){
 WALK._applyMapStyle=function(map){
   if(!map)return;
   if(document.body.classList.contains('night-theme')){
-    programmaticSetOptions(map,{styles:[{elementType:'geometry',stylers:[{color:'#1a2560'}]},{elementType:'labels.text.stroke',stylers:[{color:'#0a1040'}]},{elementType:'labels.text.fill',stylers:[{color:'#8aa8ff'}]},{featureType:'road',elementType:'geometry',stylers:[{color:'#3545b0'}]},{featureType:'road.highway',elementType:'geometry',stylers:[{color:'#5065d0'}]},{featureType:'water',elementType:'geometry',stylers:[{color:'#0a1850'}]}]});
+    programmaticSetOptions(map,{styles:[{elementType:'geometry',stylers:[{color:'#2c3d80'}]},{elementType:'labels.text.stroke',stylers:[{color:'#0a1040'}]},{elementType:'labels.text.fill',stylers:[{color:'#b8caff'}]},{featureType:'road',elementType:'geometry',stylers:[{color:'#5a6cd0'}]},{featureType:'road.highway',elementType:'geometry',stylers:[{color:'#7f92ee'}]},{featureType:'water',elementType:'geometry',stylers:[{color:'#16357f'}]}]});
     document.body.classList.add('night-map-styled');
     try{_skyDimRefresh();}catch(_e){} // ★v48
   }else{
@@ -13416,7 +13490,7 @@ WALK._buildTurns=function(){
 WALK._drawRoute=function(){
   if(WALK.poly){try{WALK.poly.setMap(null);}catch(e){}WALK.poly=null;}
   if(!WALK.map||!WALK.path.length)return;
-  WALK.poly=new google.maps.Polyline({path:WALK.path,map:WALK.map,strokeColor:'#00c8ff',strokeOpacity:0.88,strokeWeight:routeLineWeight(),zIndex:5});
+  WALK.poly=new google.maps.Polyline(Object.assign(_rlStroke('#00c8ff'),{path:WALK.path,map:WALK.map,strokeWeight:routeLineWeight(),zIndex:5}));
   WALK._applyMapStyle(WALK.map);
   if(WALK.destMarker){try{WALK.destMarker.setMap(null);}catch(e){}WALK.destMarker=null;}
   if(WALK.dest&&!WALK.isParking){
@@ -14421,10 +14495,13 @@ function renderXSign(){
 // ★SOON_ZOOM の設定UI
 function renderSoonZoom(){
   var C=_szCfg(),t=document.getElementById('tog-soonzoom');if(t)t.classList.toggle('on',C.on);
-  document.querySelectorAll('#soonzoom-btns .sel-btn').forEach(function(b){b.classList.toggle('sel',Number(b.getAttribute('data-z'))===C.z);});
+  [['#soonzoom-btns',C.z],['#soonzoom-tbtns',C.tz]].forEach(function(p){
+    document.querySelectorAll(p[0]+' .sel-btn').forEach(function(b){b.classList.toggle('sel',Number(b.getAttribute('data-z'))===p[1]);});
+  });
 }
 function toggleSoonZoom(){var v=!_szCfg().on;_szSaveCfg({on:v});if(!v)_szEnd('off');renderSoonZoom();}
 function setSoonZoom(z){_szSaveCfg({z:z});renderSoonZoom();}
+function setSoonZoomToll(z){_szSaveCfg({tz:z});renderSoonZoom();}
 function toggleXSign(){
   var C=_xsCfg();var v=!C.on;_xsSaveCfg({on:v});
   var t=document.getElementById('tog-xsign');if(t)t.classList.toggle('on',v);
