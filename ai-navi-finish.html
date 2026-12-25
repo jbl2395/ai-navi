@@ -66,6 +66,8 @@ html,body{
 #ai-answer-txt.dim{color:rgba(255,255,255,0.45);}
 #yes-btn{display:none;flex:1;min-height:56px;border-radius:14px;background:rgba(0,200,120,0.25);border:1.5px solid rgba(0,230,140,0.7);color:#fff;font-size:22px;font-weight:700;letter-spacing:0.2em;cursor:pointer;touch-action:manipulation;box-shadow:0 0 18px rgba(0,230,140,0.18);}
 #yes-btn.show{display:block;}
+#yes-hint{display:block;font-size:12px;font-weight:500;letter-spacing:0.04em;opacity:0.85;margin-top:3px;}
+#yes-hint:empty{display:none;}
 /* ★LIVE_SEARCH: ホーム画面の候補一覧（タップでそこへ案内）／マイクの文字起こし */
 #cand-list{display:none;flex-direction:column;gap:6px;margin:0 0 10px;max-height:42vh;overflow-y:auto;-webkit-overflow-scrolling:touch;}
 #cand-list.show{display:flex;}
@@ -495,7 +497,7 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <button id="walk-btn" onclick="onWalkBtn()">
         <div id="walk-btn-lbl">徒歩<br>モード</div>
       </button>
-      <button id="yes-btn" onclick="onYesBtn()">はい</button>
+      <button id="yes-btn" onclick="onYesBtn()">はい<span id="yes-hint"></span></button>
     </div>
   </div>
 </div>
@@ -4584,6 +4586,8 @@ function liveCleanup(){
   if(LIVE.navSpeakTimer){ clearTimeout(LIVE.navSpeakTimer); LIVE.navSpeakTimer=null; }
   LIVE.navSpeaking=false;
   liveFlushPlayback();
+  liveAnsClear(); LIVE._ansVoiceAt=0; LIVE._ansVoiceFrom=0; LIVE._ansAt=0; LIVE._inAt=0; LIVE._voiceEnd=0;
+  try{ var _yh=document.getElementById('yes-hint'); if(_yh) _yh.textContent=''; }catch(e){}
   if(LIVE.ws){ var w=LIVE.ws; LIVE.ws=null; w.onopen=w.onmessage=w.onclose=w.onerror=null; try{w.close(1000);}catch(e){} }
   if(LIVE.procNode){ try{ if(LIVE.procNode.port) LIVE.procNode.port.onmessage=null; LIVE.procNode.onaudioprocess=null; LIVE.procNode.disconnect(); }catch(e){} LIVE.procNode=null; }
   if(LIVE.sinkNode){ try{LIVE.sinkNode.disconnect();}catch(e){} LIVE.sinkNode=null; }
@@ -4600,10 +4604,15 @@ function liveOnMessage(txt){
   LIVE.dg.rx++;
   if(m.error){ LIVE.dg.note='ERR '+String((m.error&&m.error.message)||'').slice(0,40); liveDiag(); }
   if(m.setupComplete){ liveOnReady(); return; }
-  if(m.toolCall && m.toolCall.functionCalls){ LIVE.lastActivity=Date.now(); liveHandleToolCalls(m.toolCall.functionCalls); return; }
+  if(m.toolCall && m.toolCall.functionCalls){ LIVE.lastActivity=Date.now();
+    if(LIVE._ansTimer){ // 声の「はい」を受け付けた直後
+      if(m.toolCall.functionCalls.some(function(f){ return /^(set_destination|apply_route_plan|plan_route_via|navigate_home|change_route_type)$/.test(f.name); })) liveAnsClear(); // AIも同じく決定へ進んだ
+      else if(liveAnswerYes()) return;
+    }
+    liveHandleToolCalls(m.toolCall.functionCalls); return; }
   if(m.goAway){ try{_navLog('live-goaway',{});}catch(e){} return; } // サーバー側の切断予告（closeで後始末）
   var sc=m.serverContent; if(!sc) return;
-  if(sc.interrupted){ liveFlushPlayback(); }
+  if(sc.interrupted){ liveFlushPlayback(); if(LIVE._ansTimer && liveAnswerYes()) return; }
   if(sc.inputTranscription && sc.inputTranscription.text){
     LIVE.lastActivity=Date.now();
     if(!LIVE.userText) LIVE._userRaw=''; // 新しい発話
@@ -4611,9 +4620,11 @@ function liveOnMessage(txt){
     LIVE.userText=liveFixYesTranscript(LIVE._userRaw); // ★「はい」がギリシャ文字等（Χάι など）で文字起こしされる時は「はい」にする
     if(!liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=2){ LIVE._userHeardAt=Date.now(); LIVE._candPickWait=false; } // ユーザーが実際に話した（候補を選ぶ待ちも終わり）
     try{ if(LIVE_SEARCH_ENABLE && !LIVE.isNav && !LIVE._outText && !liveIsEcho(LIVE.userText) && liveNorm(LIVE.userText).length>=1 && !LIVE_FOREIGN_RE.test(_liveCore(LIVE.userText))) homeShowUserText(LIVE.userText); }catch(e){} // ★O: 話している言葉を出す
+    liveHearAnswer(sc.inputTranscription.text);
   }
   if(sc.outputTranscription && sc.outputTranscription.text){
     LIVE.lastActivity=Date.now();
+    if(LIVE._ansTimer && !LIVE._outText && liveAnswerYes()) return; // AIが返事を始めた＝言い終わっている
     LIVE._outText=((LIVE._outText||'')+sc.outputTranscription.text).slice(-160);
     if(LIVE.isNav) showAiBubbleOnly(LIVE._outText);
     else homeAnswer(LIVE._outText, false); // ★ホーム画面は入力窓に2行で表示
@@ -4669,6 +4680,76 @@ function liveIsEcho(t){
   // 8割以上の文字がAIの発話の2文字片と重なれば、こだまとみなす
   var hit=0, tot=0; for(var i=0;i+1<u.length;i++){ tot++; if(ai.indexOf(u.substr(i,2))>=0) hit++; }
   return tot>0 && hit/tot>=0.8;
+}
+
+// ============================================================
+// ★声の「はい」をすぐ受け付ける（LIVE_FAST_YES）
+//   以前: (1)AIが話し終わって0.5秒後まで、小さめの声は無音にして送っていたので、すぐ言った「はい」が消えた
+//         (2)AIの発言の終わり(turnComplete)より先に「はい」が届くと、確認の答えとして扱われず捨てられた
+//         (3)「はい」が届いても、AIが返事を言い終わるまでアプリは動かなかった
+//   今:   確認の質問の後は早くマイクを開き、「はい」の文字が届いたら少し待って（言い直しの確認）アプリで決める。
+//         はいボタンには、聞いているか・聞き取れたかを出す。
+//   AI自身の「はい、…」のこだまで決めないよう、AIの声の終わり際より前に届いた分は使わない。
+//   false で従来の動作に戻る
+// ============================================================
+var LIVE_FAST_YES=true;
+var LIVE_YES_WAIT_MS=500;      // 「はい」の後に「じゃなくて」等が続かないか待つ
+var LIVE_YES_REMAIN_S=1.2;     // AIの声の残りがこれ以下なら、答えとして受け付ける
+var LIVE_ASK_HARD_MS=200;      // 確認の質問の後、完全に閉じておく時間（こだま対策）
+var LIVE_ASK_SOFT_RMS=0.02;    // その後 LIVE_ECHO_TAIL_MS まで、これ以上の声なら通す
+function liveAnsClear(){ if(LIVE._ansTimer){ clearTimeout(LIVE._ansTimer); LIVE._ansTimer=null; } LIVE._ansRaw=''; }
+// AIの声（末尾の無音を除く）の残り秒数
+function liveVoiceRemain(){ return LIVE.ctx?Math.max(0,(LIVE._voiceEnd||0)-LIVE.ctx.currentTime):0; }
+// 行き先・経由ルートの確認の質問か（候補が無い・候補から選ぶ質問は除く）
+function _liveAskReady(t){
+  if(!t || !LIVE._userHeardAt || !((LIVE.cands&&LIVE.cands.length)||ROUTE_VIA_PLAN)) return false;
+  if(/どれ|どちら|何番|選択|選んで/.test(t)) return false;
+  return _liveEndsWithAsk(String(t).replace(/[？?！!]/g,''));
+}
+function _liveAsking(){ return LIVE_FAST_YES && !LIVE.isNav && (!!LIVE._confirm || _liveAskReady(LIVE._outText)); }
+// ユーザーの声の文字が届くたびに呼ぶ
+function liveHearAnswer(chunk){
+  try{
+    var now=Date.now(); LIVE._inAt=now;
+    if(!_liveAsking()) return;
+    if(liveVoiceRemain()>LIVE_YES_REMAIN_S && !(LIVE._ansVoiceAt && now-LIVE._ansVoiceAt<3000)) return; // AIの声の途中＝こだまかもしれない
+    if(now-(LIVE._ansAt||0)>2500) LIVE._ansRaw='';
+    LIVE._ansAt=now; LIVE._ansRaw=(LIVE._ansRaw||'')+chunk;
+    if(LIVE._ansTimer){ clearTimeout(LIVE._ansTimer); LIVE._ansTimer=null; }
+    if(liveIsYesOnly(liveFixYesTranscript(LIVE._ansRaw))) LIVE._ansTimer=setTimeout(liveAnswerYes, LIVE_YES_WAIT_MS);
+    liveYesHint();
+  }catch(e){}
+}
+// 「はい」で決める。決められたら true（決められない時はAIに任せる）
+function liveAnswerYes(){
+  var early=!LIVE._confirm; liveAnsClear();
+  if(!LIVE.active || LIVE.isNav) return false;
+  try{
+    if(early){ // AIの発言の終わりがまだ届いていない
+      if(!_liveAskReady(LIVE._outText)) return false;
+      liveConfirmText(LIVE._outText);
+      if(!LIVE._confirm) return false;
+      if(LIVE.userText) LIVE.transcript.push({r:'user', t:LIVE.userText});
+      LIVE.transcript.push({r:'model', t:LIVE._outText});
+    }
+    _navLog('live-yes',{how:'fast', early:early?1:0});
+    if(liveYesDirect()){ LIVE._outText=''; LIVE.userText=''; return true; }
+    if(early){ LIVE._outText=''; LIVE.userText=''; }
+  }catch(e){}
+  return false;
+}
+// 「はい」ボタンの下に、声を聞いているかどうかを出す
+function liveYesHint(){
+  var h=document.getElementById('yes-hint'); if(!h) return;
+  var t='', now=Date.now(), v=LIVE._ansVoiceAt||0;
+  if(LIVE.active && LIVE_FAST_YES && !LIVE.isNav){
+    if(LIVE._ansTimer) t='わかりました';
+    else if(liveVoiceRemain()>0) t='';
+    else if(v && now-v<1500) t='聞き取り中…';
+    else if(v && now-v<7000 && (LIVE._inAt||0)<(LIVE._ansVoiceFrom||0)) t='もう一度「はい」とお話しください';
+    else t='声でもどうぞ';
+  }
+  if(h.textContent!==t) h.textContent=t;
 }
 
 function liveOnReady(){
@@ -4793,6 +4874,7 @@ function liveSendPcm(buf){
   if(!LIVE.active||!LIVE.ready||!LIVE.ws||LIVE.ws.readyState!==1) return;
   if(LIVE.navSpeaking) return; // ナビ音声を拾ってAIが反応しないよう、案内発話中は送らない
   buf=liveEchoGate(buf);
+  if(!LIVE.isNav) liveYesHint();
   try{ LIVE.ws.send(JSON.stringify({realtimeInput:{audio:{data:_liveB64(buf), mimeType:'audio/pcm;rate='+LIVE_IN_RATE}}})); LIVE.dg.tx++; if(LIVE.dg.tx%25===0) liveDiag(); }catch(e){}
 }
 // ★こだま対策: AIが話している間（＋余韻0.5秒）は、スピーカーから回り込んだAI自身の声をマイクが拾い、
@@ -4804,7 +4886,18 @@ function liveEchoGate(buf){
     var a=new Int16Array(buf), n=a.length; if(!n) return buf;
     var sum=0; for(var i=0;i<n;i++){ var v=a[i]/32768; sum+=v*v; }
     var rms=Math.sqrt(sum/n), now=Date.now();
-    var busy=livePlaybackBusy();
+    var busy=livePlaybackBusy(), asking=_liveAsking();
+    if(asking){ // ★確認の質問の後は、AIの声（末尾の無音を除く）が終わったら早めにマイクを開く
+      var past=LIVE.ctx?(LIVE.ctx.currentTime-(LIVE._voiceEnd||0))*1000:1e9;
+      if(past>=LIVE_ASK_HARD_MS){
+        var nz=LIVE._noiseRms||0.005, loud=rms>=Math.max(LIVE_ASK_SOFT_RMS, nz*3);
+        if(loud){ if(now-(LIVE._ansVoiceAt||0)>1500) LIVE._ansVoiceFrom=now; LIVE._ansVoiceAt=now; }
+        else if(past>=LIVE_ECHO_TAIL_MS) LIVE._noiseRms=(LIVE._noiseRms==null)?rms:(LIVE._noiseRms*0.95+Math.min(rms,0.05)*0.05);
+        if(loud || past>=LIVE_ECHO_TAIL_MS) return buf;
+        LIVE.dg.gated=(LIVE.dg.gated||0)+1;
+        return new Int16Array(n).buffer;
+      }
+    }
     if(busy) LIVE._aiAudioUntil=now+LIVE_ECHO_TAIL_MS;
     if(!busy && now>(LIVE._aiAudioUntil||0)){
       LIVE._noiseRms=(LIVE._noiseRms==null)?rms:(LIVE._noiseRms*0.95+Math.min(rms,0.05)*0.05); // AIが黙っている時の周囲音の目安
@@ -4835,12 +4928,13 @@ function livePlayPcm(b64, mime){
   var src=ctx.createBufferSource(); src.buffer=buf; src.connect(LIVE.outGain);
   var at=Math.max(ctx.currentTime+0.03, LIVE.playHead);
   src.start(at); LIVE.playHead=at+buf.duration;
+  for(var q=len-1;q>=0;q--){ if(ch[q]>0.01||ch[q]<-0.01){ LIVE._voiceEnd=at+q/rate; break; } } // 声が実際に終わる時刻
   LIVE.playing.push(src);
   src.onended=function(){ var k=LIVE.playing.indexOf(src); if(k>=0) LIVE.playing.splice(k,1); };
 }
 function liveFlushPlayback(){
   for(var i=0;i<LIVE.playing.length;i++){ try{ LIVE.playing[i].onended=null; LIVE.playing[i].stop(); }catch(e){} }
-  LIVE.playing=[]; LIVE.playHead=0;
+  LIVE.playing=[]; LIVE.playHead=0; LIVE._voiceEnd=LIVE.ctx?LIVE.ctx.currentTime:0;
 }
 function livePlaybackBusy(){ return LIVE.playing.length>0 || (LIVE.ctx && LIVE.playHead>LIVE.ctx.currentTime); }
 
@@ -5450,6 +5544,7 @@ function liveSearchPlaces(query, nearby, cb, opts){
     _cb0(r);
   }; }
   var finish=function(list, la, ln){
+    liveAnsClear(); LIVE._ansVoiceAt=0;
     if(LIVE_CONFIRM_FIX_ENABLE){ LIVE._confirm=null; LIVE._denied=[]; } // ★F: 新しく検索したら前の確認は捨てる（言い直し）
     if(!list||!list.length){ LIVE.cands=[]; cb({ok:true, count:0, candidates:[], note:'見つかりませんでした'}); return; }
     var head=(typeof STATE.currentHeading==='number' && (STATE.navActive||STATE.navStarted))?STATE.currentHeading:null;
