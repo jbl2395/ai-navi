@@ -207,7 +207,7 @@ body.nav-mode #sky-layer{display:block;}
 body.nav-mode #horizon-dark-blend{display:block;}
 body.nav-mode.night-theme #horizon-dark-blend{background:linear-gradient(to bottom,rgba(0,0,4,0.98) 0%,transparent 100%);}
 body.nav-mode.night-theme #horizon-fog{background:linear-gradient(to top,rgba(50,80,180,0.65) 0%,rgba(30,55,140,0.4) 40%,rgba(20,35,100,0.15) 75%,transparent 100%);}
-body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.575) contrast(1.8) saturate(1.6) hue-rotate(210deg);}
+body.nav-mode.night-theme #maps-div,body.nav-mode.night-theme #map3d-container{filter:brightness(0.6) contrast(1.8) saturate(1.5) hue-rotate(8deg);}
 body.nav-mode.night-theme.night-map-styled #maps-div,body.nav-mode.night-theme.night-map-styled #map3d-container{filter:brightness(0.92) saturate(1.1);}
 #maps-container.on{display:block;}
 /* ★地図下げ: 高さを+190px拡張(下側にはみ出し)→地図の中心=画面中央より95px(≒25mm)下になる。縦横共通 */
@@ -263,7 +263,7 @@ body:not(.nav-mode) .nav-top,body:not(.nav-mode) #nav-top-bar,body:not(.nav-mode
 #btn-pause:active{background:linear-gradient(180deg,rgba(170,205,255,0.86),rgba(105,150,240,0.78));}
 #btn-pause.paused{background:linear-gradient(180deg,rgba(255,232,120,0.76),rgba(250,200,40,0.64));border-color:rgba(255,205,55,0.80);color:#0a0a0a;}
 #btn-nav-start{background:linear-gradient(180deg,rgba(110,245,185,0.72),rgba(20,205,130,0.60));border-color:rgba(50,225,150,0.78);color:#0a0a0a;}
-#btn-nav-start.off{cursor:default;} /* ★案内再開: 色は緑のまま。一時停止中（と自動開始できなかった時）だけ反応する */
+#btn-nav-start.off{cursor:default;} /* ★案内開始/再開: 色は緑のまま。一時停止中（と自動開始できなかった時）だけ反応する */
 #btn-nav-start.off:active{transform:none;}
 #btn-nav-start:active{background:linear-gradient(180deg,rgba(110,245,185,0.86),rgba(20,205,130,0.78));}
 
@@ -950,7 +950,7 @@ body:not(.nav-mode) #x-sign{display:none !important;}
 <div id="nav-bottom-bar">
   <button class="nbb-btn" id="btn-stop"      onclick="onStopBtn()">🔲<br>案内停止</button>
   <button class="nbb-btn" id="btn-pause"     onclick="onPauseBtn()">⏸<br>一時停止</button>
-  <button class="nbb-btn" id="btn-nav-start" onclick="onNavStartBtn()">▶<br>案内再開</button>
+  <button class="nbb-btn" id="btn-nav-start" onclick="onNavStartBtn()">▶<br>案内開始</button>
 </div>
 
 <div id="dest-change-modal">
@@ -7281,8 +7281,8 @@ function resumeNavFromPause(){
   if(STATE.currentMap&&STATE.currentDestGeo){ startGpsTracking(STATE.currentMap,STATE.currentDestGeo,STATE.stepIdx); }
 }
 
-// ★案内は自動で始まるので、このボタンは「案内再開」。一時停止中だけ反応する（見た目は緑のまま）。
-//   自動開始できなかった時（手動で待つ画面・開始処理が15秒たっても始まらない）だけ「案内開始」として押せる（予備）。
+// ★ふだんは「案内開始」、一時停止中だけ「案内再開」（見た目は緑のまま）。
+//   押して反応するのは、一時停止中と、案内がまだ始まっていない時（手動で待つ画面・開始処理が15秒たっても始まらない）。
 var NAV_BTN_RESUME_ONLY=true;
 function _navStartFallback(){
   if(STATE.navStarted||STATE.navActive||STATE.navPaused) return false;
@@ -7298,7 +7298,7 @@ function updateNavStartBtn(){
   var b=document.getElementById('btn-nav-start'); if(!b) return;
   var mode=STATE.navPaused?'resume':(_navStartFallback()?'start':'off');
   if(b._mode===mode) return; b._mode=mode;
-  b.innerHTML=(mode==='start')?'▶<br>案内開始':'▶<br>案内再開';
+  b.innerHTML=(mode==='resume')?'▶<br>案内再開':'▶<br>案内開始';
   b.classList.toggle('off', mode==='off');
   try{_navLog('navbtn',{m:mode});}catch(e){}
 }
@@ -10289,11 +10289,12 @@ function setNavWaitingMode(map,origin,destGeo){
   STATE.navActive=false;STATE.navStarted=false;STATE.navPaused=false;
   STATE.lastLat=origin.lat;STATE.lastLng=origin.lng;
   STATE.currentMap=map;STATE.currentOriginForTracking=origin;STATE.currentDestGeo=destGeo;
-  STATE._navWaitAt=Date.now();
+  STATE._navWaitAt=STATE._resumeAutoStart?Date.now():0; // 手動で待つ時は、すぐ「案内開始」を押せる
   try{programmaticSetOptions(map,{gestureHandling:'greedy'});}catch(e){}
   attachInteractionListeners(map);
   var btn=document.getElementById('btn-pause');btn.innerHTML='⏸<br>一時停止';btn.classList.remove('paused');
   setNavInstruction('▶',STATE._resumeAutoStart?'まもなく案内を開始します':'「案内開始」を押して',''); // ★自動開始の時は押す必要がない
+  try{updateNavStartBtn();}catch(e){}
   // ★v19(B): 中断からの復帰時だけ、ここまで来たら自動で「案内開始」まで進める
   if(STATE._resumeAutoStart){
     STATE._resumeAutoStart=false;
@@ -12980,7 +12981,7 @@ function getSkyTheme(lat,lng){
 //   指定すると青く見えてしまうので、「フィルタを通した後にオレンジに見える色」を逆算して塗る。
 //   ★iPhone(Safari)はフィルタの途中の値を0〜1に切り詰めない（実機の画面で確認: 計算上のオレンジが赤く出ていた）。
 //     切り詰める場合・しない場合の両方で同じ色になる元の色を選ぶ。
-var RL_NIGHT_RGB=[215,118,38];
+var RL_NIGHT_RGB=[202,107,14]; // これより明るいオレンジは、背景を暗くしたままでは出せない
 var _rlNightColor=null,_rlNightKey='';
 function _cssFilterRgb(c,P,raw){
   var lim=function(v){return v<0?0:(v>1?1:v);},q=raw?function(v){return v;}:lim,K=P.c||1,bc=function(v){return q((q(v/255*P.b)-0.5)*K+0.5);};
@@ -12999,7 +13000,7 @@ function _rlSolve(P){
   var tryC=function(r,g,b){
     if(r<0||g<0||b<0||r>255||g>255||b>255)return;
     var o=_cssFilterRgb([r,g,b],P),w=_cssFilterRgb([r,g,b],P,true),e=0;
-    for(var i=0;i<3;i++)e+=(o[i]-T[i])*(o[i]-T[i])+(w[i]-T[i])*(w[i]-T[i]);
+    for(var i=0;i<3;i++)e+=0.05*(o[i]-T[i])*(o[i]-T[i])+(w[i]-T[i])*(w[i]-T[i]); // 両立しない時はiPhoneでの見え方を優先
     if(e<be){be=e;best=[r,g,b];}
   };
   for(var r=0;r<=255;r+=17)for(var g=0;g<=255;g+=17)for(var b=0;b<=255;b+=17)tryC(r,g,b);
@@ -13024,8 +13025,10 @@ function _applyMapDim(n){
   var styled=document.body.classList.contains('night-map-styled');
   var f='',P=null;
   if(n>0.002){
+    // ★以前は hue-rotate(210deg) で青系の道を茶色にしていたが、水がオレンジ・緑がピンクになるのでやめた。
+    //   8度だけ回して、水色寄りの水を青に寄せる
     // ★背景の暗さは元(0.58)とほぼ同じまま、contrast で道・文字・建物をはっきりさせる（0.76 は白っぽくぼやけた）
-    P=styled?{b:1-0.08*n,s:1+0.10*n,h:0}:{b:1-0.425*n,c:1+0.80*n,s:1+0.60*n,h:Math.round(210*n)};
+    P=styled?{b:1-0.08*n,s:1+0.10*n,h:0}:{b:1-0.40*n,c:1+0.80*n,s:1+0.50*n,h:Math.round(8*n)};
     f='brightness('+P.b.toFixed(3)+')'+(P.c?' contrast('+P.c.toFixed(3)+')':'')+' saturate('+P.s.toFixed(3)+')'+(P.h?' hue-rotate('+P.h+'deg)':'');
   }
   _rlNightUpdate(P);
