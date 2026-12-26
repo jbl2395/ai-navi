@@ -293,7 +293,7 @@ body:not(.nav-mode) .nav-top,body:not(.nav-mode) #nav-top-bar,body:not(.nav-mode
 
 #nav-hud{position:fixed;bottom:calc(var(--safe-bot) + 60px);right:12px;display:none;flex-direction:row;align-items:stretch;gap:0;background:rgba(255,255,255,0.45);border:1px solid rgba(255,255,255,0.7);border-radius:12px;overflow:hidden;backdrop-filter:blur(12px);pointer-events:none;z-index:616;}
 body.nav-mode #nav-hud{display:flex;}
-/* ★寄り道中の札: 横画面＝到着予定の窓の左、縦画面＝窓の真上（左は案内文と重なるため）。位置は updateDetourChip が決める */
+/* ★寄り道中の札: 横画面＝青い吹き出しの右隣（下の辺をそろえる）、縦画面＝到着予定の窓の真上。位置は updateDetourChip が決める */
 #detour-chip{position:fixed;display:none;box-sizing:border-box;padding:7px 9px;border-radius:9px;background:#ffd400;border:2px solid #1a1a1a;color:#111;font-size:14px;line-height:1.1;font-weight:800;letter-spacing:0.02em;white-space:nowrap;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);pointer-events:none;z-index:616;}
 #detour-chip.show{display:block;}
 .hud-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:7px 12px;border-right:1px solid rgba(0,200,255,0.12);min-width:58px;}
@@ -6819,12 +6819,13 @@ function updateDetourChip(){
   var r=h.getBoundingClientRect(); if(!r.width){c.classList.remove('show');return;}
   var W=window.innerWidth,H=window.innerHeight,land=W>H;
   c.style.minWidth=land?'':r.width+'px';
-  c.style.right=(land?W-r.left+8:W-r.right)+'px';
-  var bt=land?H-r.bottom+10:H-r.top+8; // 横画面は「到着予定」の段に並べる
-  if(land){ // 小さい画面で案内文と重なる時は、その上へ
-    var q=document.querySelector('.nav-instr-box'),i=q&&q.getBoundingClientRect();
-    if(i&&i.width&&i.right>r.left-8-c.offsetWidth-4)bt=Math.max(bt,H-i.top+6);
+  var rt=W-r.right,bt=H-r.top+8;
+  if(land){ // 青い吹き出し（〇〇へ寄り道します）の右隣で、下の辺をそろえる。吹き出しは消えても位置は残る
+    var q=document.getElementById('ai-bubble').getBoundingClientRect();
+    rt=Math.max(W-r.left+8,W-(q.right+10+c.offsetWidth)); // 右の窓には重ねない
+    bt=H-q.bottom;
   }
+  c.style.right=rt+'px';
   c.style.bottom=bt+'px';
 }
 setInterval(function(){try{updateDetourChip();}catch(e){}},400);
