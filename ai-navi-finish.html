@@ -293,6 +293,9 @@ body:not(.nav-mode) .nav-top,body:not(.nav-mode) #nav-top-bar,body:not(.nav-mode
 
 #nav-hud{position:fixed;bottom:calc(var(--safe-bot) + 60px);right:12px;display:none;flex-direction:row;align-items:stretch;gap:0;background:rgba(255,255,255,0.45);border:1px solid rgba(255,255,255,0.7);border-radius:12px;overflow:hidden;backdrop-filter:blur(12px);pointer-events:none;z-index:616;}
 body.nav-mode #nav-hud{display:flex;}
+/* ★寄り道中の札: 横画面＝青い吹き出しの右隣（下の辺をそろえる）、縦画面＝到着予定の窓の真上。位置は updateDetourChip が決める */
+#detour-chip{position:fixed;display:none;box-sizing:border-box;padding:7px 9px;border-radius:9px;background:#ffd400;border:2px solid #1a1a1a;color:#111;font-size:14px;line-height:1.1;font-weight:800;letter-spacing:0.02em;white-space:nowrap;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);pointer-events:none;z-index:616;}
+#detour-chip.show{display:block;}
 .hud-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:7px 12px;border-right:1px solid rgba(0,200,255,0.12);min-width:58px;}
 .hud-cell:last-child{border-right:none;}
 .hud-val{font-family:'Orbitron',sans-serif;font-weight:700;font-size:20px;color:#000;line-height:1;white-space:nowrap;}
@@ -891,6 +894,8 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <div class="hud-lbl">到着予定</div>
     </div>
   </div>
+
+  <div id="detour-chip">寄り道中</div>
 
   <div id="location-notice">
     📍 位置情報がオフです<br>
@@ -6804,6 +6809,26 @@ function handleSetDestinationFlowInNav(placeName, isWaypoint){
 }
 
 // 経由地として追加（寄り道ルート）
+// ★寄り道中（経由地へ向かっている間）だけ「寄り道中」の札を出す。着く・目的地を変える・案内を終えると消える
+function updateDetourChip(){
+  var c=document.getElementById('detour-chip'),h=document.getElementById('nav-hud'); if(!c||!h)return;
+  var b=document.body.classList;
+  var on=!!STATE._waypointMainDest&&b.contains('nav-mode')&&!b.contains('walk-mode');
+  if(c.classList.contains('show')!==on)c.classList.toggle('show',on);
+  if(!on)return;
+  var r=h.getBoundingClientRect(); if(!r.width){c.classList.remove('show');return;}
+  var W=window.innerWidth,H=window.innerHeight,land=W>H;
+  c.style.minWidth=land?'':r.width+'px';
+  var rt=W-r.right,bt=H-r.top+8;
+  if(land){ // 青い吹き出し（〇〇へ寄り道します）の右隣で、下の辺をそろえる。吹き出しは消えても位置は残る
+    var q=document.getElementById('ai-bubble').getBoundingClientRect();
+    rt=Math.max(W-r.left+8,W-(q.right+10+c.offsetWidth)); // 右の窓には重ねない
+    bt=H-q.bottom;
+  }
+  c.style.right=rt+'px';
+  c.style.bottom=bt+'px';
+}
+setInterval(function(){try{updateDetourChip();}catch(e){}},400);
 function addWaypointToNav(placeName, geoData){
   if(!STATE.currentMap || !STATE.currentDestGeo) return;
   // ★修正: 寄り道中にさらに経由地を足しても最終目的地を失わない。名前も上書き前に控える
@@ -6832,7 +6857,7 @@ function addWaypointToNav(placeName, geoData){
   }, geoData, origin), function(result, status){ // ★一般道路の指定は寄り道ルートにも効かせる
     document.getElementById('reroute-overlay').classList.remove('on');
     if(status === google.maps.DirectionsStatus.OK){
-      var dr = newRouteRenderer({map: STATE.currentMap},'#ffaa00');
+      var dr = newRouteRenderer({map: STATE.currentMap}); // ★寄り道中も普段と同じ色。寄り道は「寄り道中」の札で示す
       dr.setDirections(result);
       STATE.directionsRenderer = dr;
       var leg = result.routes[0].legs[0];
@@ -6849,6 +6874,7 @@ function addWaypointToNav(placeName, geoData){
 
       // 到着時にメイン目的地を⏸状態で再開
       STATE._waypointMainDest = mainDest;
+      updateDetourChip();
       STATE._waypointMainDestName = mainDestName; // ★修正: 旧実装は経由地名で上書き後に控えていたため最終目的地名が失われていた
 
       // ナビ再開
@@ -12441,9 +12467,9 @@ function startGpsTracking(map,destGeo,fromStepIdx){
               pauseNav();
               // ★経由地→最終目的地: 再開ボタンで現在地から最終目的地へルートを引き直して案内する
               STATE._resumeMainPending={name:mainName, geo:mainDest};
-              var msgWP=(STATE.currentDest||'寄り道地点')+'に到着しました。再開ボタンで'+mainName+'への案内を再開します。';
+              var msgWP=(STATE.currentDest||'寄り道地点')+'に到着しました。案内再開ボタンを押すと、'+mainName+'への案内を再開します。';
               speakTTS(msgWP); showAiBubble(msgWP);
-              setNavInstruction('⏸',mainName+'への案内は一時停止中','⏸ボタンで再開');
+              setNavInstruction('▶','「案内再開」で'+mainName+'へ','');
               STATE.currentDestGeo=mainDest;
               STATE._phase3=false; // ★フェーズ3: メイン目的地へ切替＝残距離が伸びるためラッチ解除
               // ⏸状態でユーザーに再開を委ねる
