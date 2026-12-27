@@ -419,7 +419,7 @@ body.nav-mode #zoom-ctrl{display:flex;}
 #walk-btn.on{background:rgba(0,224,160,0.22);border-color:rgba(0,224,160,0.95);box-shadow:0 0 26px rgba(0,224,160,0.5),inset 0 0 14px rgba(0,224,160,0.18);}
 #walk-btn.on #walk-btn-lbl{color:#eafff6;}
 #walk-btn.on #walk-btn-icon{color:#eafff6;}
-#walk-marker{position:fixed;left:50%;top:calc(50% + 95px);transform:translate(-50%,-50%);z-index:641;pointer-events:none;display:none;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.8)) drop-shadow(0 0 12px rgba(0,200,255,0.45));}
+#walk-marker{position:fixed;left:50%;top:calc(50% + 95px);transform:translate(-50%,-50%);z-index:641;pointer-events:none;display:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.35));}
 body.walk-mode #car-marker{display:none !important;}
 
 /* ============================================================
@@ -13478,14 +13478,23 @@ WALK.ensureMarker=function(){
   if(WALK.marker)return WALK.marker;
   var d=document.createElement('div');
   d.id='walk-marker';
-  // ★カーモードの現在地マーカー(#car-marker)と先端・楕円の位置と大きさは同じ。形は以前の平らなカイトのまま（色はブルー）。
-  d.innerHTML='<svg viewBox="-62 -60 186 124" width="93" height="62" xmlns="http://www.w3.org/2000/svg">'+
-    '<defs><filter id="arrowShadowW" x="-30%" y="-30%" width="160%" height="160%">'+
-      '<feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="rgba(0,0,0,0.55)"/>'+
-    '</filter></defs>'+
-    '<ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="rgba(0,150,255,0.75)" stroke-width="2.2"/>'+
-    '<path d="M30 3 L57 50 L30 36 L3 50 Z" fill="#00c8ff" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" filter="url(#arrowShadowW)"/>'+
-    '<path d="M30 7 L30 34" stroke="rgba(255,255,255,0.4)" stroke-width="1.8" stroke-linecap="round"/>'+
+  // ★カーモードの現在地マーカー(#car-marker)と完全に同一形状。色のみブルー。
+  d.innerHTML='<svg viewBox="-62 -60 186 124" width="93" height="62" style="overflow:visible" xmlns="http://www.w3.org/2000/svg">'+
+    '<defs>'+
+    '<filter id="arrowShadowW" x="-40%" y="-40%" width="180%" height="190%">'+
+    '<feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="rgba(0,0,0,0.5)"/>'+
+    '</filter>'+
+    '<linearGradient id="kiteWL" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6fe0ff"/><stop offset="1" stop-color="#12b4f5"/></linearGradient>'+
+    '<linearGradient id="kiteWR" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a8fe0"/><stop offset="1" stop-color="#075cae"/></linearGradient>'+
+    '</defs>'+
+    '<ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="#ffffff" stroke-opacity="0.95" stroke-width="7"/>'+
+    '<ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="#0a86e0" stroke-width="3"/>'+
+    '<path d="M30 3 L65 51 L65 59 L30 45 L-5 59 L-5 51 Z" fill="#04386f" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" filter="url(#arrowShadowW)"/>'+
+    '<path d="M-5 51 L30 37 L30 45 L-5 59 Z" fill="#07509a"/>'+
+    '<path d="M65 51 L30 37 L30 45 L65 59 Z" fill="#033060"/>'+
+    '<path d="M30 3 L30 37 L-5 51 Z" fill="url(#kiteWL)"/>'+
+    '<path d="M30 3 L30 37 L65 51 Z" fill="url(#kiteWR)"/>'+
+    '<path d="M-5 51 L30 37 L65 51" fill="none" stroke="#c4f1ff" stroke-width="1.2"/>'+
     '</svg>';
   document.body.appendChild(d);
   WALK.marker=d;
