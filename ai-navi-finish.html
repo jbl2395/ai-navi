@@ -112,7 +112,7 @@ html,body{
 #sett-btn svg{width:18px;height:18px;opacity:0.6;}
 #sett-bg{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,0.6);display:none;backdrop-filter:blur(4px);}
 #sett-bg.on{display:block;}
-#sett-panel{position:fixed;bottom:0;left:0;right:0;z-index:301;background:#060c18;border-top:1px solid rgba(0,200,255,0.2);border-radius:20px 20px 0 0;max-height:88vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:calc(var(--safe-bot) + 20px);transform:translateY(100%);transition:transform 0.35s cubic-bezier(0.32,0.72,0,1);}
+#sett-panel{position:fixed;bottom:0;left:0;right:0;z-index:301;background:#060c18;border-top:1px solid rgba(0,200,255,0.2);border-radius:20px 20px 0 0;height:88vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:calc(var(--safe-bot) + 20px);transform:translateY(100%);transition:transform 0.35s cubic-bezier(0.32,0.72,0,1);}
 #sett-panel.on{transform:translateY(0);}
 .sett-handle{width:36px;height:4px;background:rgba(255,255,255,0.13);border-radius:2px;margin:14px auto 0;}
 .sett-header{font-family:'Orbitron',sans-serif;font-size:14px;font-weight:700;color:rgba(0,200,255,0.9);letter-spacing:0.14em;padding:16px 18px 14px;border-bottom:1px solid rgba(255,255,255,0.055);}
@@ -153,14 +153,25 @@ html,body{
 .sett-save-btn{width:calc(100% - 36px);margin:12px 18px 0;padding:13px;background:rgba(0,200,255,0.16);border:1px solid rgba(0,200,255,0.38);border-radius:11px;color:rgba(0,200,255,0.88);font-size:14px;font-weight:600;letter-spacing:0.1em;cursor:pointer;touch-action:manipulation;font-family:'Orbitron',sans-serif;transition:all 0.15s;}
 .sett-save-btn:active{background:rgba(0,200,255,0.26);}
 .sett-pad{height:20px;}
+.sett-page{display:none;}
+.sett-page.on{display:block;}
+.sett-sub{position:sticky;top:0;z-index:2;background:#060c18;display:flex;align-items:center;gap:12px;font-family:inherit;letter-spacing:0.06em;}
+.sett-back{padding:8px 14px;border-radius:9px;background:rgba(0,200,255,0.1);border:1px solid rgba(0,200,255,0.35);color:rgba(0,200,255,0.9);font-size:13px;font-weight:600;cursor:pointer;touch-action:manipulation;}
+.sett-back:active{background:rgba(0,200,255,0.22);}
+.sett-menu{padding:10px 18px 4px;display:flex;flex-direction:column;gap:8px;}
+.sett-menu-btn{display:flex;align-items:center;gap:12px;width:100%;padding:12px 14px;text-align:left;background:rgba(0,200,255,0.06);border:1px solid rgba(0,200,255,0.2);border-radius:12px;color:#fff;cursor:pointer;touch-action:manipulation;}
+.sett-menu-btn:active{background:rgba(0,200,255,0.16);}
+.sm-ic{font-size:19px;width:24px;text-align:center;}
+.sm-tx{flex:1;display:flex;flex-direction:column;gap:2px;}
+.sm-ttl{font-size:14px;font-weight:600;color:rgba(255,255,255,0.88);}
+.sm-sub{font-size:11px;color:rgba(255,255,255,0.45);}
+.sm-ar{font-size:20px;color:rgba(0,200,255,0.6);}
 .home-addr-row{padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.04);}
 .home-addr-inp{width:100%;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:9px 12px;color:#fff;font-size:12px;font-family:'Share Tech Mono',monospace;outline:none;margin-top:5px;}
 .home-addr-inp:focus{border-color:rgba(0,200,255,0.45);}
 .home-addr-inp::placeholder{color:rgba(255,255,255,0.18);}
 .home-save-btn{margin-top:7px;padding:7px 16px;background:rgba(0,200,255,0.12);border:1px solid rgba(0,200,255,0.35);border-radius:8px;color:rgba(0,200,255,0.85);font-size:11px;cursor:pointer;touch-action:manipulation;font-family:'Orbitron',sans-serif;}
 .home-save-btn:active{background:rgba(0,200,255,0.22);}
-.sound-preview-btn{display:inline-block;font-size:10px;padding:4px 8px;border-radius:6px;background:rgba(0,200,255,0.08);border:1px solid rgba(0,200,255,0.25);color:rgba(0,200,255,0.7);cursor:pointer;touch-action:manipulation;margin-left:4px;vertical-align:middle;user-select:none;-webkit-user-select:none;}
-.sound-preview-btn:active{background:rgba(0,200,255,0.2);}
 
 /* ============================================================
    📞 電話帳スタイル
@@ -539,7 +550,9 @@ body:not(.nav-mode) #x-sign{display:none !important;}
 
 <div id="sett-panel">
   <div class="sett-handle"></div>
-  <div class="sett-header">⚙ SETTINGS</div>
+  <!-- 最初の画面: APIキー＋〇〇設定のボタン。ボタンを押すと sett-page を1つだけ出す（settPage） -->
+  <div class="sett-page on" id="sp-home">
+  <div class="sett-header">⚙ 設定</div>
   <div class="sett-sec">
     <div class="sett-sec-ttl">🔑 APIキー</div>
     <div class="api-row">
@@ -559,8 +572,30 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       </div>
     </div>
     <div class="api-row">
+      <div class="api-lbl">Google TTS API</div>
+      <div class="api-lbl-hint">Cloud Text-to-Speech（Maps APIと同じキーでも可。未設定時はブラウザTTSを使用）</div>
+      <div class="api-inp-wrap">
+        <input class="api-inp" id="inp-tts" type="password" placeholder="AIza...">
+        <div class="tog" id="tog-tts" onclick="toggleApi('tts')"></div>
+      </div>
+    </div>
+  </div>
+  <div class="sett-menu">
+    <button class="sett-menu-btn" onclick="settPage('live')"><span class="sm-ic">🎙</span><span class="sm-tx"><span class="sm-ttl">AI会話設定</span><span class="sm-sub">マイクでの会話・AIの声・話す速さ</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('voice')"><span class="sm-ic">🔊</span><span class="sm-tx"><span class="sm-ttl">音声設定</span><span class="sm-sub">案内の声・音量・言うタイミング・読み方</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('map')"><span class="sm-ic">🗺</span><span class="sm-tx"><span class="sm-ttl">地図設定</span><span class="sm-sub">地図の向き・遠近感・拡大・夜間モード</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('sign')"><span class="sm-ic">🪧</span><span class="sm-tx"><span class="sm-ttl">看板設定</span><span class="sm-sub">交差点看板・Ｕターン警告</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('route')"><span class="sm-ic">🛣</span><span class="sm-tx"><span class="sm-ttl">ルート設定</span><span class="sm-sub">最短ルート・距離単位・トンネル・リルート</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('place')"><span class="sm-ic">🏠</span><span class="sm-tx"><span class="sm-ttl">自宅・電話帳設定</span><span class="sm-sub">自宅・登録場所・電話帳</span></span><span class="sm-ar">›</span></button>
+    <button class="sett-menu-btn" onclick="settPage('log')"><span class="sm-ic">🧪</span><span class="sm-tx"><span class="sm-ttl">走行ログ</span><span class="sm-sub">記録の確認・コピー・共有</span></span><span class="sm-ar">›</span></button>
+  </div>
+  </div>
+  <div class="sett-page" id="sp-live">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🎙 AI会話設定</span></div>
+  <div class="sett-sec">
+    <div class="api-row">
       <div class="api-lbl">リアルタイム会話（Gemini Live API）</div>
-      <div class="api-lbl-hint">マイクボタンで接続／もう一度押すと切断。上のGemini APIキーを使用。無音が続くと自動切断（課金節約）。OFFで従来の会話</div>
+      <div class="api-lbl-hint">マイクボタンで接続／もう一度押すと切断。設定の最初の画面のGemini APIキーを使用。無音が続くと自動切断（課金節約）。OFFで従来の会話</div>
       <div class="api-inp-wrap">
         <input class="api-inp" id="inp-live-model" type="text" placeholder="モデル名（空欄で既定）" autocomplete="off" autocapitalize="off" spellcheck="false">
         <div class="tog" id="tog-live" onclick="toggleLive()"></div>
@@ -576,17 +611,11 @@ body:not(.nav-mode) #x-sign{display:none !important;}
         <button class="sel-btn" id="live-spd-normal" onclick="setLiveSpeed('normal')">普通</button>
       </div>
     </div>
-    <div class="api-row">
-      <div class="api-lbl">Google TTS API</div>
-      <div class="api-lbl-hint">Cloud Text-to-Speech（Maps APIと同じキーでも可。未設定時はブラウザTTSを使用）</div>
-      <div class="api-inp-wrap">
-        <input class="api-inp" id="inp-tts" type="password" placeholder="AIza...">
-        <div class="tog" id="tog-tts" onclick="toggleApi('tts')"></div>
-      </div>
-    </div>
   </div>
+  </div>
+  <div class="sett-page" id="sp-voice">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🔊 音声設定</span></div>
   <div class="sett-sec">
-    <div class="sett-sec-ttl">🔊 音声設定</div>
     <div class="sett-row">
       <div class="sett-lbl">
         <div class="sett-lbl-main">音声案内</div>
@@ -598,10 +627,8 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <div class="sett-lbl-main" style="margin-bottom:6px;">声の種類</div>
       <div class="sett-lbl-sub" style="margin-bottom:8px;">Google TTS API設定時のみ有効</div>
       <div class="sel-btns">
-        <!-- ★修正①: 女性Bのvoiceを ja-JP-Wavenet-B に変更 -->
         <button class="sel-btn sel" id="voice-a" onclick="setVoiceType('ja-JP-Neural2-B',false,true)">女性A (高品質)</button>
-        <button class="sel-btn" id="voice-b" onclick="setVoiceType('ja-JP-Wavenet-B',false,true)">女性B (自然)</button>
-        <button class="sel-btn" id="voice-c" onclick="setVoiceType('ja-JP-Standard-A',false,true)">女性C (明瞭)</button>
+        <button class="sel-btn" id="voice-b" onclick="setVoiceType('ja-JP-Standard-A',false,true)">女性B (明瞭)</button>
       </div>
     </div>
     <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
@@ -609,36 +636,41 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <input type="range" id="volume-slider" min="0" max="100" value="100" oninput="setVolume(this.value)">
       <div id="volume-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">100%</div>
     </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">話す速度</div>
-      <div class="sel-btns">
-        <button class="sel-btn" id="spd-slow" onclick="setSpeed('slow')">ゆっくり</button>
-        <button class="sel-btn sel" id="spd-normal" onclick="setSpeed('normal')">普通</button>
-        <button class="sel-btn" id="spd-fast" onclick="setSpeed('fast')">速い</button>
-      </div>
-    </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">案内開始サウンド</div>
-      <div class="sett-lbl-sub" style="margin-bottom:8px;">案内開始直前に鳴らすサウンド</div>
-      <div class="sel-btns" id="sound-btns">
-        <button class="sel-btn sel" id="sound-0" onclick="setStartSound(0)">なし</button>
-        <button class="sel-btn" id="sound-1" onclick="setStartSound(1)">ピン <span class="sound-preview-btn" onclick="event.stopPropagation();previewSound(1)">▶</span></button>
-        <button class="sel-btn" id="sound-2" onclick="setStartSound(2)">チャイム <span class="sound-preview-btn" onclick="event.stopPropagation();previewSound(2)">▶</span></button>
-        <button class="sel-btn" id="sound-3" onclick="setStartSound(3)">ビープ <span class="sound-preview-btn" onclick="event.stopPropagation();previewSound(3)">▶</span></button>
-        <button class="sel-btn" id="sound-4" onclick="setStartSound(4)">和音 <span class="sound-preview-btn" onclick="event.stopPropagation();previewSound(4)">▶</span></button>
-        <button class="sel-btn" id="sound-5" onclick="setStartSound(5)">電子音 <span class="sound-preview-btn" onclick="event.stopPropagation();previewSound(5)">▶</span></button>
-      </div>
-    </div>
   </div>
   <div class="sett-sec">
-    <div class="sett-sec-ttl">🗺 ナビ設定</div>
+    <div class="sett-sec-ttl">⏱ 発話タイミング（速度連動）</div>
+    <div class="sett-lbl-sub" style="margin-bottom:8px;">一般道のみ。「何m手前」ではなく「何秒手前」で言います。速度が上がると従来の距離（110m/80m）で頭打ちになるので、約50km/h以上は従来と同じ動作です。</div>
     <div class="sett-row">
       <div class="sett-lbl">
-        <div class="sett-lbl-main">近距離は最短ルート優先</div>
-        <div class="sett-lbl-sub">5km以内は候補の中から総距離が最短の1本を選ぶ。OFFにするとGoogleの推奨ルートをそのまま使う</div>
+        <div class="sett-lbl-main">低速時にタイミングを詰める</div>
+        <div class="sett-lbl-sub">徐行中に「まもなく」が早すぎるのを直す</div>
       </div>
-      <div class="tog on" id="tog-shortmode" onclick="toggleShortMode()"></div>
+      <div class="tog on" id="tog-spdadj" onclick="toggleSpdAdj()"></div>
     </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">「まもなく〇方向です」</div>
+      <div class="sett-lbl-sub" style="margin-bottom:8px;">交差点の何秒手前で言うか（下限25m）</div>
+      <input type="range" id="spdadj-soon-slider" min="4" max="15" step="0.5" value="8" oninput="setSpdAdjSoon(this.value)">
+      <div id="spdadj-soon-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">8.0秒手前</div>
+    </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">直前の「〇方向です」</div>
+      <div class="sett-lbl-sub" style="margin-bottom:8px;">曲がる直前の何秒手前で言うか（下限12m。「まもなく」より必ず後になるよう自動で調整します）</div>
+      <input type="range" id="spdadj-lead-slider" min="2" max="8" step="0.5" value="4.5" oninput="setSpdAdjLead(this.value)">
+      <div id="spdadj-lead-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">4.5秒手前</div>
+    </div>
+    <div id="spdadj-preview" style="font-size:11px;color:rgba(0,200,255,0.55);margin-top:2px;line-height:1.6;"></div>
+  </div>
+  <div class="sett-sec">
+    <div class="sett-sec-ttl">🔤 読み辞書</div>
+    <div class="sett-lbl-sub" style="margin-bottom:6px;">交差点名などの誤読を修正します（発話のみ。画面表示は漢字のまま）</div>
+    <div id="yomifix-list"></div>
+    <button class="add-pb-btn" onclick="addYomiFixEntry()">＋ 読みを追加</button>
+  </div>
+  </div>
+  <div class="sett-page" id="sp-map">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🗺 地図設定</span></div>
+  <div class="sett-sec">
     <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
       <div class="sett-lbl-main" style="margin-bottom:6px;">地図の向き</div>
       <div class="sett-lbl-sub" style="margin-bottom:8px;">進行方向固定：車の向きに合わせて地図が回転</div>
@@ -647,12 +679,12 @@ body:not(.nav-mode) #x-sign{display:none !important;}
         <button class="sel-btn" id="orient-north" onclick="setOrient('north')">⬆ 北固定</button>
       </div>
     </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">距離単位</div>
-      <div class="sel-btns">
-        <button class="sel-btn sel" id="unit-km" onclick="setUnit('km')">km</button>
-        <button class="sel-btn" id="unit-mi" onclick="setUnit('mi')">マイル</button>
+    <div class="sett-row">
+      <div class="sett-lbl">
+        <div class="sett-lbl-main">夜間モード自動切替</div>
+        <div class="sett-lbl-sub">日没後に自動でダーク表示</div>
       </div>
+      <div class="tog on" id="tog-night" onclick="toggleSett('night')"></div>
     </div>
     <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
       <div class="sett-lbl-main" style="margin-bottom:6px;">磁気偏角補正</div>
@@ -662,7 +694,49 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     </div>
   </div>
   <div class="sett-sec">
-    <div class="sett-sec-ttl">🪧 交差点看板</div>
+    <div class="sett-sec-ttl">🛣 地図の遠近感</div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-sub">強いほど遠くが小さくなり、視点が低く見えます。重く感じる時は「なし」にしてください</div>
+      <div class="sel-btns" id="persp-btns">
+        <button class="sel-btn" data-p="none" onclick="setPersp('none')">なし</button>
+        <button class="sel-btn" data-p="weak" onclick="setPersp('weak')">弱め</button>
+        <button class="sel-btn sel" data-p="mid" onclick="setPersp('mid')">中間</button>
+        <button class="sel-btn" data-p="strong" onclick="setPersp('strong')">強め</button>
+      </div>
+    </div>
+  </div>
+  <div class="sett-sec">
+    <div class="sett-sec-ttl">🔍 「まもなく」の時の拡大</div>
+    <div class="sett-row">
+      <div class="sett-lbl">
+        <div class="sett-lbl-main">「まもなく」と同時に拡大する</div>
+        <div class="sett-lbl-sub">看板（青・緑）が消えたら元の拡大率に戻ります</div>
+      </div>
+      <div class="tog on" id="tog-soonzoom" onclick="toggleSoonZoom()"></div>
+    </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">一般道路の拡大率</div>
+      <div class="sett-lbl-sub">有料道路に入る時・出る時もこの拡大率です。数字が小さいほど大きく拡大します。すでにこれより拡大している時はそのままです</div>
+      <div class="sel-btns" id="soonzoom-btns">
+        <button class="sel-btn sel" data-z="20" onclick="setSoonZoom(20)">5m</button>
+        <button class="sel-btn" data-z="19" onclick="setSoonZoom(19)">10m</button>
+        <button class="sel-btn" data-z="18" onclick="setSoonZoom(18)">20m</button>
+      </div>
+    </div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-main" style="margin-bottom:6px;">有料道路の拡大率</div>
+      <div class="sett-lbl-sub">有料道路を走っている間の分岐で使います</div>
+      <div class="sel-btns" id="soonzoom-tbtns">
+        <button class="sel-btn" data-z="20" onclick="setSoonZoomToll(20)">5m</button>
+        <button class="sel-btn sel" data-z="19" onclick="setSoonZoomToll(19)">10m</button>
+        <button class="sel-btn" data-z="18" onclick="setSoonZoomToll(18)">20m</button>
+      </div>
+    </div>
+  </div>
+  </div>
+  <div class="sett-page" id="sp-sign">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🪧 看板設定</span></div>
+  <div class="sett-sec">
     <div class="sett-row">
       <div class="sett-lbl">
         <div class="sett-lbl-main">交差点看板を表示</div>
@@ -694,69 +768,24 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <div id="xs-uturn-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">10km</div>
     </div>
   </div>
+  </div>
+  <div class="sett-page" id="sp-route">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🛣 ルート設定</span></div>
   <div class="sett-sec">
-    <div class="sett-sec-ttl">🔍 「まもなく」の時の拡大</div>
     <div class="sett-row">
       <div class="sett-lbl">
-        <div class="sett-lbl-main">「まもなく」と同時に拡大する</div>
-        <div class="sett-lbl-sub">看板（青・緑）が消えたら元の拡大率に戻ります</div>
+        <div class="sett-lbl-main">近距離は最短ルート優先</div>
+        <div class="sett-lbl-sub">5km以内は候補の中から総距離が最短の1本を選ぶ。OFFにするとGoogleの推奨ルートをそのまま使う</div>
       </div>
-      <div class="tog on" id="tog-soonzoom" onclick="toggleSoonZoom()"></div>
+      <div class="tog on" id="tog-shortmode" onclick="toggleShortMode()"></div>
     </div>
     <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">一般道路の拡大率</div>
-      <div class="sett-lbl-sub">有料道路に入る時・出る時もこの拡大率です。数字が小さいほど大きく拡大します。すでにこれより拡大している時はそのままです</div>
-      <div class="sel-btns" id="soonzoom-btns">
-        <button class="sel-btn sel" data-z="20" onclick="setSoonZoom(20)">5m</button>
-        <button class="sel-btn" data-z="19" onclick="setSoonZoom(19)">10m</button>
-        <button class="sel-btn" data-z="18" onclick="setSoonZoom(18)">20m</button>
+      <div class="sett-lbl-main" style="margin-bottom:6px;">距離単位</div>
+      <div class="sel-btns">
+        <button class="sel-btn sel" id="unit-km" onclick="setUnit('km')">km</button>
+        <button class="sel-btn" id="unit-mi" onclick="setUnit('mi')">マイル</button>
       </div>
     </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">有料道路の拡大率</div>
-      <div class="sett-lbl-sub">有料道路を走っている間の分岐で使います</div>
-      <div class="sel-btns" id="soonzoom-tbtns">
-        <button class="sel-btn" data-z="20" onclick="setSoonZoomToll(20)">5m</button>
-        <button class="sel-btn sel" data-z="19" onclick="setSoonZoomToll(19)">10m</button>
-        <button class="sel-btn" data-z="18" onclick="setSoonZoomToll(18)">20m</button>
-      </div>
-    </div>
-  </div>
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">🛣 地図の遠近感</div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-sub">強いほど遠くが小さくなり、視点が低く見えます。重く感じる時は「なし」にしてください</div>
-      <div class="sel-btns" id="persp-btns">
-        <button class="sel-btn" data-p="none" onclick="setPersp('none')">なし</button>
-        <button class="sel-btn" data-p="weak" onclick="setPersp('weak')">弱め</button>
-        <button class="sel-btn sel" data-p="mid" onclick="setPersp('mid')">中間</button>
-        <button class="sel-btn" data-p="strong" onclick="setPersp('strong')">強め</button>
-      </div>
-    </div>
-  </div>
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">⏱ 発話タイミング（速度連動）</div>
-    <div class="sett-lbl-sub" style="margin-bottom:8px;">一般道のみ。「何m手前」ではなく「何秒手前」で言います。速度が上がると従来の距離（110m/80m）で頭打ちになるので、約50km/h以上は従来と同じ動作です。</div>
-    <div class="sett-row">
-      <div class="sett-lbl">
-        <div class="sett-lbl-main">低速時にタイミングを詰める</div>
-        <div class="sett-lbl-sub">徐行中に「まもなく」が早すぎるのを直す</div>
-      </div>
-      <div class="tog on" id="tog-spdadj" onclick="toggleSpdAdj()"></div>
-    </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">「まもなく〇方向です」</div>
-      <div class="sett-lbl-sub" style="margin-bottom:8px;">交差点の何秒手前で言うか（下限25m）</div>
-      <input type="range" id="spdadj-soon-slider" min="4" max="15" step="0.5" value="8" oninput="setSpdAdjSoon(this.value)">
-      <div id="spdadj-soon-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">8.0秒手前</div>
-    </div>
-    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
-      <div class="sett-lbl-main" style="margin-bottom:6px;">直前の「〇方向です」</div>
-      <div class="sett-lbl-sub" style="margin-bottom:8px;">曲がる直前の何秒手前で言うか（下限12m。「まもなく」より必ず後になるよう自動で調整します）</div>
-      <input type="range" id="spdadj-lead-slider" min="2" max="8" step="0.5" value="4.5" oninput="setSpdAdjLead(this.value)">
-      <div id="spdadj-lead-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">4.5秒手前</div>
-    </div>
-    <div id="spdadj-preview" style="font-size:11px;color:rgba(0,200,255,0.55);margin-top:2px;line-height:1.6;"></div>
   </div>
   <div class="sett-sec">
     <div class="sett-sec-ttl">🚇 トンネル（GPSロスト時）</div>
@@ -767,41 +796,6 @@ body:not(.nav-mode) #x-sign{display:none !important;}
       <div id="dr-gain-val" style="font-size:11px;color:rgba(0,200,255,0.7);margin-top:4px;">1.05倍</div>
     </div>
   </div>
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">🎨 表示設定</div>
-    <div class="sett-row">
-      <div class="sett-lbl">
-        <div class="sett-lbl-main">夜間モード自動切替</div>
-        <div class="sett-lbl-sub">日没後に自動でダーク表示</div>
-      </div>
-      <div class="tog on" id="tog-night" onclick="toggleSett('night')"></div>
-    </div>
-  </div>
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">🏠 自宅設定</div>
-    <div class="home-addr-row">
-      <div class="api-lbl">自宅の住所または施設名</div>
-      <input class="home-addr-inp" id="inp-home-addr" type="text" placeholder="例: 東京都渋谷区渋谷1-1-1">
-      <button class="home-save-btn" onclick="saveHomeAddr()">自宅を登録する</button>
-    </div>
-  </div>
-
-  <!-- ★新機能④: 電話帳セクション -->
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">📞 電話帳</div>
-    <div id="phonebook-list"></div>
-    <button class="add-pb-btn" onclick="addPhonebookEntry()">＋ 連絡先を追加</button>
-  </div>
-
-  <!-- ★読み辞書セクション（交差点名などの誤読修正） -->
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">🔤 読み辞書</div>
-    <div class="sett-lbl-sub" style="margin-bottom:6px;">交差点名などの誤読を修正します（発話のみ。画面表示は漢字のまま）</div>
-    <div id="yomifix-list"></div>
-    <button class="add-pb-btn" onclick="addYomiFixEntry()">＋ 読みを追加</button>
-  </div>
-
-  <!-- ★v20 リルート調整: 方位付きプローブの値を実走で詰めるための調整欄 -->
   <div class="sett-sec">
     <div class="sett-sec-ttl">🧭 リルート調整</div>
     <div class="sett-lbl-sub" style="margin-bottom:8px;">コースを外れた時に「前向きのルート」を取りに行く経由点の条件。空欄なら既定値。<br>一番下の「保存する」でも保存されます（すぐ反映したい時だけ下の💾を押してください）。</div>
@@ -827,10 +821,31 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     </div>
     <div class="sett-lbl-sub" id="probe-tune-info" style="margin-top:6px;">--</div>
   </div>
-
-  <!-- ★実走ログ（トンネル検証用）: 走行後、アプリを閉じる前にここからコピー/共有できる -->
+  </div>
+  <div class="sett-page" id="sp-place">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🏠 自宅・電話帳設定</span></div>
   <div class="sett-sec">
-    <div class="sett-sec-ttl">🧪 走行ログ</div>
+    <div class="sett-sec-ttl">🏠 自宅設定</div>
+    <div class="home-addr-row">
+      <div class="api-lbl">自宅の住所または施設名</div>
+      <input class="home-addr-inp" id="inp-home-addr" type="text" placeholder="例: 東京都渋谷区渋谷1-1-1">
+      <button class="home-save-btn" onclick="saveHomeAddr()">自宅を登録する</button>
+    </div>
+  </div>
+  <div class="sett-sec">
+    <div class="sett-sec-ttl">📍 登録場所</div>
+    <div id="places-list"></div>
+    <button class="add-place-btn" onclick="addPlace()">＋ 場所を追加</button>
+  </div>
+  <div class="sett-sec">
+    <div class="sett-sec-ttl">📞 電話帳</div>
+    <div id="phonebook-list"></div>
+    <button class="add-pb-btn" onclick="addPhonebookEntry()">＋ 連絡先を追加</button>
+  </div>
+  </div>
+  <div class="sett-page" id="sp-log">
+  <div class="sett-header sett-sub"><button class="sett-back" onclick="settPage('home')">‹ 戻る</button><span>🧪 走行ログ</span></div>
+  <div class="sett-sec">
     <div class="sett-lbl-sub" id="navlog-info" style="margin-bottom:8px;">--</div>
     <div class="sel-btns">
       <button class="sel-btn" onclick="navLogCopy()">📋 全文コピー</button>
@@ -841,11 +856,6 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     <textarea id="navlog-ta" readonly style="width:100%;box-sizing:border-box;height:160px;margin-top:9px;background:rgba(0,0,0,0.45);border:1px solid rgba(0,200,255,0.25);border-radius:8px;color:rgba(0,220,255,0.85);font-size:10px;line-height:1.45;font-family:'Share Tech Mono',monospace;padding:8px;-webkit-user-select:text;user-select:text;"></textarea>
     <button class="add-pb-btn" onclick="navLogClearUI()">🗑 ログを消去</button>
   </div>
-
-  <div class="sett-sec">
-    <div class="sett-sec-ttl">📍 登録場所</div>
-    <div id="places-list"></div>
-    <button class="add-place-btn" onclick="addPlace()">＋ 場所を追加</button>
   </div>
   <button class="sett-save-btn" onclick="saveSett()">保存する</button>
   <div class="sett-pad"></div>
@@ -3134,7 +3144,7 @@ function getAudioCtx(){
 //   音源は起動時にJSで合成するのでファイルサイズは増えない。解錠時に極小音量で
 //   一度再生して再生権を得ておく（_chatBeepAudio と同じ、実績のある方式）。
 // ============================================================
-var _fbSnd={};
+var _fbSnd=null; // 開始音（和音）の <audio>
 function _fbWav(sm,rate){
   var n=sm.length,bytes=[],i;
   function u32(v){bytes.push(v&255,(v>>8)&255,(v>>16)&255,(v>>24)&255);}
@@ -3146,30 +3156,13 @@ function _fbWav(sm,rate){
   for(i=0;i<bytes.length;i+=CH){bin+=String.fromCharCode.apply(null,bytes.slice(i,i+CH));}
   return 'data:audio/wav;base64,'+btoa(bin);
 }
-// WebAudio側(_playPin/_playChime/_playBeep/_playChord/_playElectro)と同じ音色・長さで合成する
-function _fbSynth(type){
-  var rate=11025,dur=(type===1?0.4:type===2?0.95:type===3?0.45:type===4?0.75:0.4);
-  var n=Math.floor(rate*dur),sm=[],i;
+// WebAudio側(_playChord)と同じ音色・長さで合成する
+function _fbSynth(){
+  var rate=11025,n=Math.floor(rate*0.75),len=Math.floor(rate*0.7),sm=[],i;
   for(i=0;i<n;i++)sm[i]=0;
-  function add(freq,t0,len,peak,atk,wave,f2){
-    var s0=Math.floor(t0*rate),s1=Math.min(n,Math.floor((t0+len)*rate)),k,pos=0;
-    for(k=s0;k<s1;k++){
-      var lt=(k-s0)/rate,f=freq;
-      if(wave==='sweep')f=freq*Math.pow(f2/freq,lt/len);
-      pos+=2*Math.PI*f/rate;
-      var w=Math.sin(pos);
-      if(wave==='square')w=(w>=0?1:-1);
-      var g;
-      if(atk>0&&lt<atk){g=peak*(lt/atk);}
-      else{var d0=atk||0;g=peak*Math.pow(0.001/peak,(lt-d0)/Math.max(0.001,len-d0));}
-      sm[k]+=w*g;
-    }
-  }
-  if(type===1){add(1200,0,0.35,0.5,0,'sine');}
-  else if(type===2){[523,659,784].forEach(function(f,i2){add(f,i2*0.18,0.5,0.45,0.04,'sine');});}
-  else if(type===3){[0,0.22].forEach(function(d){add(880,d,0.18,0.25,0,'square');});}
-  else if(type===4){[523,659,784,1047].forEach(function(f){add(f,0,0.7,0.2,0,'sine');});}
-  else if(type===5){add(300,0,0.35,0.3,0,'sweep',1200);}
+  [523,659,784,1047].forEach(function(f){
+    for(var k=0;k<len;k++)sm[k]+=Math.sin(2*Math.PI*f*(k+1)/rate)*0.2*Math.pow(0.001/0.2,k/len);
+  });
   return sm;
 }
 // ★v15.1修正: iOS Safari は HTMLAudioElement の volume プロパティを無視する（常に最大音量）。
@@ -3187,21 +3180,19 @@ function _fbBless(a){
 function _fbPrepare(unlockPlay){
   try{
     if(typeof btoa!=='function')return;
-    for(var t=1;t<=5;t++){
-      if(!_fbSnd[t]){
-        var a=new Audio();
-        a.src=_fbWav(_fbSynth(t),11025);
-        try{a.preload='auto';}catch(e1){}
-        _fbSnd[t]=a;
-      }
-      if(unlockPlay)_fbBless(_fbSnd[t]);
+    if(!_fbSnd){
+      var a=new Audio();
+      a.src=_fbWav(_fbSynth(),11025);
+      try{a.preload='auto';}catch(e1){}
+      _fbSnd=a;
     }
+    if(unlockPlay)_fbBless(_fbSnd);
   }catch(e){}
 }
-function _fbPlay(type,onfail){
+function _fbPlay(onfail){
   try{
-    var a=_fbSnd[type];
-    if(!a){_fbPrepare(false);a=_fbSnd[type];}
+    var a=_fbSnd;
+    if(!a){_fbPrepare(false);a=_fbSnd;}
     if(!a)return false;
     try{a.muted=false;}catch(e0){}
     a.volume=1.0;
@@ -6982,23 +6973,11 @@ function getCurrentLatLng(callback){
 // ============================================================
 // スタートサウンド
 // ============================================================
-function playStartSound(type){
-  var s = loadSt();
-  var soundType = (type !== undefined) ? type : (s.startSound !== undefined ? s.startSound : 0);
-  if(soundType === 0) return;
+// 音は和音の1種類だけ（以前は5種類から選べた。保存済みの startSound は使わない）
+function playStartSound(){
   var ctx = getAudioCtx();
-  if(!ctx){ _fbPlay(soundType); _chimeLog('fb-noctx'); return; } // ★修正3-B: contextが作れない環境でもチャイムは鳴らす
-  function doPlayOn(c){
-    try{
-      switch(soundType){
-        case 1: _playPin(c); break;
-        case 2: _playChime(c); break;
-        case 3: _playBeep(c); break;
-        case 4: _playChord(c); break;
-        case 5: _playElectro(c); break;
-      }
-    }catch(e){}
-  }
+  if(!ctx){ _fbPlay(); _chimeLog('fb-noctx'); return; } // ★修正3-B: contextが作れない環境でもチャイムは鳴らす
+  function doPlayOn(c){ try{ _playChord(c); }catch(e){} }
   // ★修正3-A(チャイム): iOSではTTS等がオーディオセッションを握るとコンテキストが
   //   'interrupted'（'suspended'とは別の状態）になり、旧実装は ==='suspended' しか救済して
   //   いなかったため、止まったコンテキストに音を予約して無音になっていた。
@@ -7011,7 +6990,7 @@ function playStartSound(type){
   if(ctx){ try{ ctx.resume().catch(function(){}); }catch(e){} }
   // ★v51: <audio>が拒否されたらWebAudioへ回す（resume成功時のみ鳴る）。
   //   同時に _chimeFbBad が立ち、次の画面タップで音源を解錠し直す。
-  if(_fbPlay(soundType,function(){
+  if(_fbPlay(function(){
       try{var c2=getAudioCtx();if(c2){c2.resume().then(function(){doPlayOn(c2);})['catch'](function(){});}}catch(e){}
     })){ _chimeLog('fb'); return; }
   // フォールバックも使えない環境でのみ、従来どおり resume 完了を待って鳴らす
@@ -7024,24 +7003,7 @@ function playStartSound(type){
   },250);
 }
 
-function previewSound(type){
-  if(!_audioCtx){ try{ _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }catch(e){ return; } }
-  var ctx = _audioCtx;
-  STATE.audioUnlocked = true;
-  try{ var buf=ctx.createBuffer(1,1,22050);var s2=ctx.createBufferSource();s2.buffer=buf;s2.connect(ctx.destination);s2.start(0); }catch(e){}
-  function doIt(){ switch(type){ case 1:_playPin(ctx);break;case 2:_playChime(ctx);break;case 3:_playBeep(ctx);break;case 4:_playChord(ctx);break;case 5:_playElectro(ctx);break; } }
-  _fbPrepare(true); // ★修正3-B: 音の種類を選び直したこのタップでフォールバック音源も解錠しておく
-  if(ctx.state !== 'running'){ ctx.resume().then(doIt).catch(function(){ _fbPlay(type); }); } else { doIt(); } // ★修正3-A: interrupted状態も救済
-}
-
-function _playPin(ctx){ var o=ctx.createOscillator();var g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type='sine';o.frequency.value=1200;g.gain.setValueAtTime(0.5,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.35);o.start(ctx.currentTime);o.stop(ctx.currentTime+0.35); }
-function _playChime(ctx){ var freqs=[523,659,784];freqs.forEach(function(f,i){var o=ctx.createOscillator();var g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type='sine';o.frequency.value=f;var t=ctx.currentTime+i*0.18;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(0.45,t+0.04);g.gain.exponentialRampToValueAtTime(0.001,t+0.5);o.start(t);o.stop(t+0.5);}); }
-function _playBeep(ctx){ [0,0.22].forEach(function(delay){var o=ctx.createOscillator();var g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type='square';o.frequency.value=880;var t=ctx.currentTime+delay;g.gain.setValueAtTime(0.25,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.18);o.start(t);o.stop(t+0.18);}); }
 function _playChord(ctx){ [523,659,784,1047].forEach(function(f,i){var o=ctx.createOscillator();var g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(0.2,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.7);o.start(ctx.currentTime);o.stop(ctx.currentTime+0.7);}); }
-function _playElectro(ctx){ var o=ctx.createOscillator();var g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type='sawtooth';o.frequency.setValueAtTime(300,ctx.currentTime);o.frequency.exponentialRampToValueAtTime(1200,ctx.currentTime+0.3);g.gain.setValueAtTime(0.3,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.35);o.start(ctx.currentTime);o.stop(ctx.currentTime+0.35); }
-
-function setStartSound(val, silent){ for(var i=0;i<=5;i++){var el=document.getElementById('sound-'+i);if(el)el.classList.toggle('sel',i===val);} if(!silent)saveSt({startSound:val}); }
-
 // ============================================================
 // チャイム付き発話
 // ============================================================
@@ -7057,14 +7019,8 @@ function speakTTSWithChime(text,onDone,urgent){
   var _go=function(){
     if(_gen!==(STATE._routeGen||0))return;
     if(/^まもなく/.test(text)&&!/^まもなく、?道なり/.test(text))_szStart(); // ★SOON_ZOOM
-    var s=loadSt();
-    var soundType=s.startSound!==undefined?s.startSound:0;
-    if(soundType===0){
-      speakTTS(text,onDone);
-    }else{
-      playStartSound(soundType);
-      setTimeout(function(){if(_gen!==(STATE._routeGen||0))return;speakTTS(text,onDone);},450);
-    }
+    playStartSound();
+    setTimeout(function(){if(_gen!==(STATE._routeGen||0))return;speakTTS(text,onDone);},450);
   };
   if(urgent){_go();return;} // ★修正1: 近接案内は即時割り込み
   var _wait=function(){
@@ -10222,9 +10178,8 @@ function prefetchCoreTts(){
   var ttsKey=s.ttsKey||STATE.ttsApiKey||s.mapsKey||STATE.mapsApiKey||'';
   if(!ttsKey)return;
   _ttsPrefetched=true;
-  var spdMap={slow:0.8,normal:1.0,fast:1.3};
-  var rate=spdMap[s.speed||'normal']||1.0;
-  var voiceName=s.voiceName||'ja-JP-Neural2-B';
+  var rate=TTS_RATE;
+  var voiceName=ttsVoiceName(s);
   var i=0;
   var step=function(){
     if(i>=TTS_CORE_PHRASES.length)return;
@@ -10332,10 +10287,8 @@ function speakTTSOnly(text,onDone){
   //   （旧: !s.ttsOn で即iPhone声。Mapsキーのみ設定時に ttsOn=false となり誤ってiPhone声に落ちていた）
   var ttsKey=s.ttsKey||STATE.ttsApiKey||s.mapsKey||STATE.mapsApiKey||'';
   if(!ttsKey){_ttsFinalFallback(text,onDone,'nokey');return;} // キーが1つも無い時だけ最終手段
-  // ★修正②: 速さを設定から読み取る
-  var spdMap={slow:0.8,normal:1.0,fast:1.3};
-  var previewRate=spdMap[s.speed||'normal']||1.0;
-  var voiceName=s.voiceName||'ja-JP-Neural2-B';
+  var previewRate=TTS_RATE;
+  var voiceName=ttsVoiceName(s);
   var vol=s.volume!==undefined?s.volume:100;
   var volGainDb=0;
   // ★TTS恒久化: アンロック前でも即iPhone声にせず、まず解錠を試みてから続行
@@ -10543,8 +10496,7 @@ function calcRouteAndStartNav(map,origin,destGeo,destName){
       STATE.routeSteps=leg.steps;STATE.stepIdx=0;STATE.spokenPhase={};STATE.spokenStraight={};STATE._destNearSpoken=false;STATE._rfSoonPlan=null;STATE._houmenSoon={};STATE._missWatch=null;STATE._recedeCnt=0;STATE._parkSnap=null;updateRouteInfoUI(leg);attachPathToSteps(result);checkTollRoad(result);STATE._phase3=false; // ★フェーズ3: 新規トリップでラッチ解除
       if(checkImmediateArrival(origin,destGeo)){STATE._beginPendingAt=0;setNavInstruction('🏁',destName+'に到着','');speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');setTimeout(exitNav,6000);return;}
       zoomToDriverView(map,origin,function(){
-        var ctx=getAudioCtx();
-        if(ctx&&ctx.state==='suspended'){ctx.resume().then(function(){playStartSound();});}else{playStartSound();}
+        playStartSound(); // 音の準備ができていない時は中で <audio> に切り替える（resume の完了は待たない。iPhoneでは終わらないことがある）
         setTimeout(function(){STATE._beginPendingAt=0;startGpsTracking(map,destGeo,0);},400);
       });
     }else{STATE._beginPendingAt=0;setNavInstruction('⚠','ルート計算失敗','');}
@@ -12757,7 +12709,7 @@ function fallbackTTS(text,onDone){
   try{if(typeof _unlockedAudio!=='undefined'&&_unlockedAudio){_ttsStopOurs();_unlockedAudio.pause();}}catch(e){}
   window.speechSynthesis.cancel();
   var ut=new SpeechSynthesisUtterance(text);ut.lang='ja-JP';
-  var s=loadSt();var vol=s.volume!==undefined?s.volume:100;var spd={slow:0.75,normal:1.0,fast:1.3};ut.rate=spd[s.speed||'normal']||1.0;ut.volume=Math.min(1.0,(vol/100)*FALLBACK_VOL_SCALE);ut.pitch=1.0; // ★① Google TTSより大きく聞こえるためスケール係数で抑える
+  var s=loadSt();var vol=s.volume!==undefined?s.volume:100;ut.rate=TTS_RATE;ut.volume=Math.min(1.0,(vol/100)*FALLBACK_VOL_SCALE);ut.pitch=1.0; // ★① Google TTSより大きく聞こえるためスケール係数で抑える
   var voices=window.speechSynthesis.getVoices();
   var jaVoice=voices.find(function(v){return v.lang==='ja-JP'&&v.localService;})||voices.find(function(v){return v.lang==='ja-JP';})||voices.find(function(v){return v.lang.startsWith('ja');});
   if(jaVoice)ut.voice=jaVoice;
@@ -12928,7 +12880,12 @@ function resetProbeTune(){
     showAiBubble('既定値に戻しました。');
   }catch(e){}
 }
-function openSett(){initSettPanel();document.getElementById('sett-bg').classList.add('on');document.getElementById('sett-panel').classList.add('on');}
+// 設定の中の画面を切り替える（home＝APIキーと〇〇設定のボタン）
+function settPage(k){
+  document.querySelectorAll('#sett-panel .sett-page').forEach(function(e){e.classList.toggle('on',e.id==='sp-'+k);});
+  document.getElementById('sett-panel').scrollTop=0;
+}
+function openSett(){initSettPanel();settPage('home');document.getElementById('sett-bg').classList.add('on');document.getElementById('sett-panel').classList.add('on');}
 function closeSett(){document.getElementById('sett-bg').classList.remove('on');document.getElementById('sett-panel').classList.remove('on');}
 
 function initSettPanel(){
@@ -12950,11 +12907,9 @@ function initSettPanel(){
   document.getElementById('tog-tts').classList.toggle('on',!!s.ttsOn);
   document.getElementById('tog-voice').classList.toggle('on',s.voice!==false);
   document.getElementById('tog-night').classList.toggle('on',s.night!==false);
-  setSpeed(s.speed||'normal',true);setUnit(s.unit||'km',true);
+  setUnit(s.unit||'km',true);
   setOrient(s.orient||'heading',true);
-  // ★修正①: setVoiceType の map に ja-JP-Wavenet-B を追加
-  setVoiceType(s.voiceName||'ja-JP-Neural2-B',true);
-  setStartSound(s.startSound!==undefined?s.startSound:0,true);
+  setVoiceType(ttsVoiceName(s),true);
   var vol=s.volume!==undefined?s.volume:100;
   var vs=document.getElementById('volume-slider');if(vs){vs.value=vol;document.getElementById('volume-val').textContent=vol+'%';}
   var decl=s.declination!==undefined?s.declination:0;
@@ -12976,18 +12931,18 @@ function setLiveSpeed(v,silent){['slower','slow','normal'].forEach(function(k){v
 function toggleLive(){var s=loadSt();var on=!(s.liveOn!==false);saveSt({liveOn:on});document.getElementById('tog-live').classList.toggle('on',on);if(!on&&typeof LIVE!=='undefined'&&LIVE.active)liveStop('user');}
 function toggleApi(key){var s=loadSt();var map={maps:'mapsOn',gemini:'geminiOn',tts:'ttsOn'};s[map[key]]=!s[map[key]];saveSt(s);document.getElementById('tog-'+key).classList.toggle('on',s[map[key]]);}
 function toggleSett(key){var s=loadSt();var cur=s[key]!==false;s[key]=!cur;saveSt(s);var ids={voice:'tog-voice',night:'tog-night'};document.getElementById(ids[key]).classList.toggle('on',s[key]);}
-function setSpeed(val,silent){['slow','normal','fast'].forEach(function(s){document.getElementById('spd-'+s).classList.toggle('sel',s===val);});if(!silent){saveSt({speed:val});try{_ttsPrefetched=false;prefetchCoreTts();}catch(e){}}} // ★修正: キャッシュキーは速さを含むため、話速変更で定型を再先読み
 function setRoute(val,silent){['highway','normal'].forEach(function(r){document.getElementById('route-'+r).classList.toggle('sel',r===val);});if(!silent)saveSt({route:val});}
 function setUnit(val,silent){['km','mi'].forEach(function(u){document.getElementById('unit-'+u).classList.toggle('sel',u===val);});if(!silent)saveSt({unit:val});}
 function setOrient(val,silent){['heading','north'].forEach(function(o){var el=document.getElementById('orient-'+o);if(el)el.classList.toggle('sel',o===val);});if(!silent){saveSt({orient:val});updateOrientBadge();}}
 
-// ★修正①: setVoiceType の map に ja-JP-Wavenet-B を追加
+// 案内の声は2種類（女性A / 女性B）、話す速さは普通だけ。なくした声が保存されている時は女性Aにする
+var TTS_RATE=1.0;
+var TTS_VOICES={'ja-JP-Neural2-B':'voice-a','ja-JP-Standard-A':'voice-b'};
+function ttsVoiceName(s){return TTS_VOICES.hasOwnProperty(s.voiceName)?s.voiceName:'ja-JP-Neural2-B';}
 function setVoiceType(name,silent,preview){
   if(preview)unlockAudio();
-  ['voice-a','voice-b','voice-c'].forEach(function(id){var el=document.getElementById(id);if(el)el.classList.remove('sel');});
-  // ★修正①: 女性B を ja-JP-Wavenet-B に変更
-  var map={'ja-JP-Neural2-B':'voice-a','ja-JP-Wavenet-B':'voice-b','ja-JP-Standard-A':'voice-c'};
-  var btnId=map[name];if(btnId){var el=document.getElementById(btnId);if(el)el.classList.add('sel');}
+  ['voice-a','voice-b'].forEach(function(id){var el=document.getElementById(id);if(el)el.classList.remove('sel');});
+  var btnId=TTS_VOICES[name];if(btnId){var el=document.getElementById(btnId);if(el)el.classList.add('sel');}
   if(!silent){saveSt({voiceName:name});try{_ttsPrefetched=false;prefetchCoreTts();}catch(e){}} // ★修正: キャッシュキーは声名を含むため、声変更で定型を新しい声で再先読み
   if(preview){
     var s=loadSt();
@@ -13000,9 +12955,7 @@ function setVoiceType(name,silent,preview){
     if(!_unlockedAudio){try{_unlockedAudio=new Audio();_unlockedAudio.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';_unlockedAudio.volume=0.001;_unlockedAudio.play().catch(function(){});}catch(e){}}
     if(ttsKey){
       var vol=s.volume!==undefined?s.volume:100;var volGainDb=Math.min(16.0,Math.max(-96.0,((vol-50)*0.3)+6.0));
-      // ★修正②: プレビューにも速さ反映
-      var spdMap={slow:0.8,normal:1.0,fast:1.3};var previewRate=spdMap[s.speed||'normal']||1.0;
-      fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key='+ttsKey,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input:{text:'この音声で案内します'},voice:{languageCode:'ja-JP',name:name},audioConfig:{audioEncoding:'MP3',speakingRate:previewRate,volumeGainDb:volGainDb}})})
+      fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key='+ttsKey,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input:{text:'この音声で案内します'},voice:{languageCode:'ja-JP',name:name},audioConfig:{audioEncoding:'MP3',speakingRate:TTS_RATE,volumeGainDb:volGainDb}})})
       .then(function(r){return r.json();})
       .then(function(d){
         if(d.audioContent){
