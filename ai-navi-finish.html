@@ -368,7 +368,7 @@ body.nav-mode #zoom-ctrl{display:flex;}
 #reroute-overlay.on{display:flex;}
 .reroute-spin{width:50px;height:50px;border:2px solid rgba(255,130,30,0.18);border-top-color:rgba(255,150,50,0.9);border-radius:50%;animation:spin 0.7s linear infinite;}
 #reroute-txt{font-family:'Orbitron',sans-serif;font-size:12px;letter-spacing:0.24em;color:rgba(255,150,50,0.85);}
-#car-marker{position:fixed;left:50%;top:calc(50% + 95px);transform:translate(-50%,-50%);z-index:640;pointer-events:none;display:none;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.8)) drop-shadow(0 0 12px rgba(255,60,60,0.4));}
+#car-marker{position:fixed;left:50%;top:calc(50% + 95px);transform:translate(-50%,-50%);z-index:640;pointer-events:none;display:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.35));}
 #car-marker.show{display:block;}
 #orient-badge{position:fixed;top:calc(var(--safe-top) + 62px);left:50%;transform:translateX(-50%);z-index:621;display:none;background:rgba(3,10,22,0.9);border:1px solid rgba(255,200,60,0.45);border-radius:16px;padding:4px 14px;font-size:10px;font-family:'Orbitron',sans-serif;color:rgba(255,210,80,0.9);letter-spacing:0.12em;backdrop-filter:blur(8px);white-space:nowrap;}
 #orient-badge.show{display:block;}
@@ -950,15 +950,25 @@ body:not(.nav-mode) #x-sign{display:none !important;}
   <div id="x-sign"><div id="x-arrow"></div><div id="x-name"></div></div>
 
   <div id="car-marker">
-    <svg viewBox="-62 -60 186 124" width="93" height="62" xmlns="http://www.w3.org/2000/svg">
+    <!-- 先端(30,3)＝楕円の中心＝現在地。形を変える時も先端は動かさない -->
+    <svg viewBox="-62 -60 186 124" width="93" height="62" style="overflow:visible" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <filter id="arrowShadow" x="-30%" y="-30%" width="160%" height="160%">
-          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="rgba(0,0,0,0.55)"/>
+        <filter id="arrowShadow" x="-40%" y="-40%" width="180%" height="190%">
+          <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="rgba(0,0,0,0.5)"/>
         </filter>
+        <linearGradient id="kiteL" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7a66"/><stop offset="1" stop-color="#ee3a2a"/></linearGradient>
+        <linearGradient id="kiteR" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d42318"/><stop offset="1" stop-color="#9c120c"/></linearGradient>
       </defs>
-      <ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="rgba(200,30,30,0.75)" stroke-width="2.2"/>
-      <path d="M30 3 L57 50 L30 36 L3 50 Z" fill="#e8251a" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" filter="url(#arrowShadow)"/>
-      <path d="M30 7 L30 34" stroke="rgba(255,255,255,0.4)" stroke-width="1.8" stroke-linecap="round"/>
+      <!-- 楕円: 白ふち＋赤線 -->
+      <ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="#ffffff" stroke-opacity="0.95" stroke-width="7"/>
+      <ellipse cx="30" cy="3" rx="88" ry="54" fill="none" stroke="#d8261b" stroke-width="3"/>
+      <!-- カイト: 白ふちと影 → 後ろの厚み → 上面（左が明るく右が暗い） → 上面のふち -->
+      <path d="M30 3 L65 51 L65 59 L30 45 L-5 59 L-5 51 Z" fill="#6d0a06" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" filter="url(#arrowShadow)"/>
+      <path d="M-5 51 L30 37 L30 45 L-5 59 Z" fill="#8a0f09"/>
+      <path d="M65 51 L30 37 L30 45 L65 59 Z" fill="#5c0704"/>
+      <path d="M30 3 L30 37 L-5 51 Z" fill="url(#kiteL)"/>
+      <path d="M30 3 L30 37 L65 51 Z" fill="url(#kiteR)"/>
+      <path d="M-5 51 L30 37 L65 51" fill="none" stroke="#ffb3a8" stroke-width="1.2"/>
     </svg>
   </div>
 
@@ -13468,7 +13478,7 @@ WALK.ensureMarker=function(){
   if(WALK.marker)return WALK.marker;
   var d=document.createElement('div');
   d.id='walk-marker';
-  // ★カーモードの現在地マーカー(#car-marker)と完全に同一形状。色のみブルー。
+  // ★カーモードの現在地マーカー(#car-marker)と先端・楕円の位置と大きさは同じ。形は以前の平らなカイトのまま（色はブルー）。
   d.innerHTML='<svg viewBox="-62 -60 186 124" width="93" height="62" xmlns="http://www.w3.org/2000/svg">'+
     '<defs><filter id="arrowShadowW" x="-30%" y="-30%" width="160%" height="160%">'+
       '<feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="rgba(0,0,0,0.55)"/>'+
