@@ -723,6 +723,18 @@ body:not(.nav-mode) #x-sign{display:none !important;}
     </div>
   </div>
   <div class="sett-sec">
+    <div class="sett-sec-ttl">🛣 地図の遠近感</div>
+    <div class="sett-row" style="flex-direction:column;align-items:flex-start;">
+      <div class="sett-lbl-sub">強いほど遠くが小さくなり、視点が低く見えます。重く感じる時は「なし」にしてください</div>
+      <div class="sel-btns" id="persp-btns">
+        <button class="sel-btn" data-p="none" onclick="setPersp('none')">なし</button>
+        <button class="sel-btn" data-p="weak" onclick="setPersp('weak')">弱め</button>
+        <button class="sel-btn sel" data-p="mid" onclick="setPersp('mid')">中間</button>
+        <button class="sel-btn" data-p="strong" onclick="setPersp('strong')">強め</button>
+      </div>
+    </div>
+  </div>
+  <div class="sett-sec">
     <div class="sett-sec-ttl">⏱ 発話タイミング（速度連動）</div>
     <div class="sett-lbl-sub" style="margin-bottom:8px;">一般道のみ。「何m手前」ではなく「何秒手前」で言います。速度が上がると従来の距離（110m/80m）で頭打ちになるので、約50km/h以上は従来と同じ動作です。</div>
     <div class="sett-row">
@@ -4384,7 +4396,7 @@ function rerouteToNewDestGeo(newDest,newGeoData,sayMsg){
   STATE.navPaused=false;
   var pbtn=document.getElementById('btn-pause');if(pbtn){pbtn.innerHTML='⏸<br>一時停止';pbtn.classList.remove('paused');}
   STATE.currentDest=newDest;STATE.currentGeoData=newGeoData;
-  var container=document.getElementById('maps-div');
+  perspSet(false);var container=document.getElementById('maps-div');
   var map=new google.maps.Map(container,{center:{lat:newGeoData.lat,lng:newGeoData.lng},zoom:currentZoom(null,16),mapTypeId:'roadmap',renderingType:google.maps.RenderingType.VECTOR,tiltInteractionEnabled:true,headingInteractionEnabled:true,tilt:0,disableDefaultUI:true,gestureHandling:'greedy'});
   STATE.currentMap=map;attachInteractionListeners(map);
   setTimeout(function(){document.getElementById('reroute-overlay').classList.remove('on');calcRouteAndDisplay(map,STATE.originGeoData||{lat:newGeoData.lat+0.02,lng:newGeoData.lng-0.015},newGeoData,newDest);if(sayMsg!==false)speakTTS(sayMsg||('目的地を'+newDest+'に設定しました。ルートを再計算しています。'));},1200); // sayMsg===false: 発話しない（自宅への案内は開始時に「自宅まで案内します。」）
@@ -9417,14 +9429,14 @@ function buildFreeRoamMapScene(origin){
   var svCont=document.getElementById('sv-container');svCont.classList.remove('on');svCont.innerHTML='';
   var m3d=document.getElementById('map3d-container');m3d.style.display='none';m3d.innerHTML='';
   STATE.use3D=false;STATE.map3dEl=null;STATE.navMode='map';STATE.svPano=null;
-  var container=document.getElementById('maps-div');container.innerHTML='';
+  perspSet(false);var container=document.getElementById('maps-div');container.innerHTML='';
   document.getElementById('maps-container').classList.add('on');
   var _initZ=currentZoom(null,16);
   var map=new google.maps.Map(container,{center:{lat:origin.lat,lng:origin.lng},zoom:_initZ,mapTypeId:'roadmap',renderingType:google.maps.RenderingType.VECTOR,tiltInteractionEnabled:true,headingInteractionEnabled:true,tilt:0,heading:0,disableDefaultUI:true,gestureHandling:'greedy',rotateControl:false});
   STATE.currentMap=map;STATE.currentDestGeo=null;STATE.lastLat=origin.lat;STATE.lastLng=origin.lng;
   attachInteractionListeners(map);
   var started=false;
-  function startOnce(){if(started)return;started=true;map.moveCamera({center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(map,16),tilt:67,heading:0});setTimeout(function(){startFreeRoamTracking(map);},600);}
+  function startOnce(){if(started)return;started=true;perspSet(true);map.moveCamera({center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(map,16),tilt:67,heading:0});setTimeout(function(){startFreeRoamTracking(map);},600);}
   google.maps.event.addListenerOnce(map,'idle',startOnce);
   setTimeout(startOnce,2500);
 }
@@ -9515,10 +9527,50 @@ function camPredArm(spdMps,headDeg,turnDps,rotate){
   var w=(turnDps!==null&&turnDps!==undefined&&!isNaN(turnDps))?turnDps:0;
   STATE._camPred={v:v,h:((headDeg%360)+360)%360,w:w,rot:!!rotate,at:Date.now(),m:0};
 }
+// ============================================================
+// ★PERSP: 地図の遠近感の強調
+//   Googleの地図は傾き67度が上限で、遠近の強さも変えられない。そこで #maps-div ごと
+//   CSSで奥へ倒し、遠くを小さく見せる。軸は地図の中心＝自車マーカーの位置なので、
+//   自車と地図はずれない。倒すと奥の左右と上が足りなくなるため、その分だけ地図を広げる。
+//   運転中の画面だけで使う（ルートの全体表示・徒歩モードでは使わない）。
+// ============================================================
+var PERSP_ENABLE=true;                          // 非常口（false で前の見え方）
+var PERSP_DEG={none:0,weak:18,mid:25,strong:32}; // 奥へ倒す角度
+var PERSP_DEF='mid';
+var PERSP_DIST_PX=500;                          // 小さいほど遠近が強い
+var MAP_DOWN_PX=95;                             // 地図の中心を画面中央から下げる量（#maps-div の +190px の半分）
+var _pvWant=false;
+function _pvMode(){var m;try{m=loadSt().persp;}catch(e){}return PERSP_DEG.hasOwnProperty(m)?m:PERSP_DEF;}
+// 画面 w×h と角度から、地図の大きさと変形を求める
+function _pvCalc(w,h,deg){
+  var a=deg*Math.PI/180,sn=Math.sin(a),cs=Math.cos(a),cy=h/2+MAP_DOWN_PX;
+  var up=Math.max(0,cy-h*0.2);                  // 中心から空の下端まで（空の裏は見えない）
+  var p=Math.max(PERSP_DIST_PX,up*1.4);         // 縦に長い画面で地平線を越えないように
+  var y=up*p/(p*cs-up*sn);                      // 空の下端に届くのに必要な、倒す前の高さ
+  return {W:Math.ceil(w*(1+y*sn/p))+4, H:Math.ceil(2*Math.max(cy,y))+4, cy:cy, p:Math.round(p)};
+}
+function _pvApply(){
+  var el=document.getElementById('maps-div'),box=document.getElementById('maps-container');if(!el||!box)return;
+  var deg=(PERSP_ENABLE&&_pvWant&&!document.body.classList.contains('walk-mode'))?PERSP_DEG[_pvMode()]:0;
+  var w=box.clientWidth,h=box.clientHeight,st=el.style;
+  if(!deg||!w||!h){st.width=st.height=st.marginLeft=st.marginTop=st.transform='';return;}
+  var c=_pvCalc(w,h,deg);
+  st.width=c.W+'px';st.height=c.H+'px';
+  st.marginLeft=((w-c.W)/2)+'px';st.marginTop=(c.cy-c.H/2)+'px';
+  st.transform='perspective('+c.p+'px) rotateX('+deg+'deg)';
+}
+function perspSet(on){
+  if(_pvWant===on)return;
+  _pvWant=on;_pvApply();
+  try{_navLog('persp',{on:on?1:0,m:_pvMode()});}catch(e){}
+}
+function renderPersp(){var m=_pvMode();document.querySelectorAll('#persp-btns .sel-btn').forEach(function(b){b.classList.toggle('sel',b.getAttribute('data-p')===m);});}
+function setPersp(m){saveSt({persp:m});_pvApply();renderPersp();}
 function camStep(){
   STATE._camRAF=null;
   var map=STATE.currentMap;
   if(!map||!STATE._camTarget||!STATE._camCur)return;
+  if(STATE.navActive&&STATE.navStarted)perspSet(true); // ★PERSP: 目的地の変更中（全体表示の前）には入れない
   var c=STATE._camCur,tg=STATE._camTarget,k=0.2;
   // ★v33(B): fix間は目標を前進させる。期限・距離・パン・停車のいずれかで停止。
   var pr=STATE._camPred,dt=0;
@@ -9749,7 +9801,7 @@ window.addEventListener('orientationchange',function(){
   setTimeout(function(){setViewportForMap(isNavMode);window.scrollTo(0,0);},400);
   if(STATE.currentMap&&window.google){setTimeout(function(){try{google.maps.event.trigger(STATE.currentMap,'resize');}catch(e){}},400);}
 });
-window.addEventListener('resize',function(){window.scrollTo(0,0);if(STATE.currentMap&&window.google){try{google.maps.event.trigger(STATE.currentMap,'resize');}catch(e){};}});
+window.addEventListener('resize',function(){window.scrollTo(0,0);_pvApply();setTimeout(_pvApply,350);if(STATE.currentMap&&window.google){try{google.maps.event.trigger(STATE.currentMap,'resize');}catch(e){};}});
 
 function setStatus(txt){document.getElementById('status').textContent=txt;}
 
@@ -9980,7 +10032,7 @@ function startLiveNav(dest,geoData){
 function buildLiveMapScene(dest,geoData){showNavUI(dest,'live','SATELLITE VIEW');setNavInfo(dest,'',true,geoData);buildVectorMapScene(dest,geoData);}
 
 function buildVectorMapScene(dest,geoData){
-  var container=document.getElementById('maps-div');container.innerHTML='';
+  perspSet(false);var container=document.getElementById('maps-div');container.innerHTML='';
   document.getElementById('maps-container').classList.add('on');
   var map=new google.maps.Map(container,{center:{lat:geoData.lat,lng:geoData.lng},zoom:16,mapTypeId:'roadmap',renderingType:google.maps.RenderingType.VECTOR,tiltInteractionEnabled:true,headingInteractionEnabled:true,tilt:0,heading:0,disableDefaultUI:true,gestureHandling:'greedy',rotateControl:false});
   STATE.currentMap=map;
@@ -10350,6 +10402,7 @@ var ZOOM_KEEP_HOLD_MS=20000;   // 全体表示〜案内画面の切替までズ�
 var ZOOM_KEEP_DEFAULT=16;      // ＋−の拡大率が一度も保存されていない時
 function fitMapToRoute(map,result,onReady){
   var bounds=new google.maps.LatLngBounds();result.routes[0].overview_path.forEach(function(p){bounds.extend(p);});
+  perspSet(false); // ★PERSP: 全体表示は平らな地図のまま
   try{map.setTilt(0);}catch(e){}try{map.setHeading(0);}catch(e){}
   guardProgZoom(2600); // ★Z 全体表示のズームをuserZoomに取り込まない（①ズーム維持の核心）
   try{ if(ZOOM_KEEP_ENABLE){ // ★ZOOM_KEEP: 全体表示の前の拡大率を控え、案内画面への切替まで取込を止める
@@ -10398,12 +10451,13 @@ function zoomToDriverView(map,origin,onComplete){
     attachInteractionListeners(map);
     var orient=loadSt().orient||'heading';
     guardProgZoom(2500); // ★Z ドライバービューへの遷移中はuserZoom取込を抑止
+    perspSet(true); // ★PERSP
     map.moveCamera({center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(map,16),tilt:67,heading:orient==='north'?0:heading});
     var done2=false;
     var listener2=google.maps.event.addListenerOnce(map,'idle',function(){if(done2)return;done2=true;setTimeout(onComplete,200);});
     setTimeout(function(){if(done2)return;done2=true;google.maps.event.removeListener(listener2);onComplete();},2500);
   });
-  setTimeout(function(){if(done)return;done=true;google.maps.event.removeListener(listener);map.moveCamera({center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(map,16),tilt:67,heading:heading});setTimeout(onComplete,500);},4000);
+  setTimeout(function(){if(done)return;done=true;google.maps.event.removeListener(listener);perspSet(true);map.moveCamera({center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(map,16),tilt:67,heading:heading});setTimeout(onComplete,500);},4000);
 }
 
 function setNavWaitingMode(map,origin,destGeo){
@@ -12659,7 +12713,7 @@ function rerouteToNewDest(newDest){
       STATE.currentDestTypes=data.results[0].types||null; // ★施設判定用
       var newGeoData={lat:loc.lat,lng:loc.lng,addr:addr};STATE.currentDest=newDest;STATE.currentGeoData=newGeoData;
       document.getElementById('reroute-txt').textContent='RECALCULATING ROUTE...';
-      var container=document.getElementById('maps-div');
+      perspSet(false);var container=document.getElementById('maps-div');
       var map=new google.maps.Map(container,{center:{lat:newGeoData.lat,lng:newGeoData.lng},zoom:currentZoom(null,16),mapTypeId:'roadmap',renderingType:google.maps.RenderingType.VECTOR,tiltInteractionEnabled:true,headingInteractionEnabled:true,tilt:0,disableDefaultUI:true,gestureHandling:'greedy'});
       STATE.currentMap=map;attachInteractionListeners(map);
       setTimeout(function(){document.getElementById('reroute-overlay').classList.remove('on');calcRouteAndDisplay(map,STATE.originGeoData||{lat:newGeoData.lat+0.02,lng:newGeoData.lng-0.015},newGeoData,newDest);speakTTS('目的地を'+newDest+'に設定しました。ルートを再計算しています。');},1200);
@@ -12769,6 +12823,7 @@ function exitNav(){
   if(window.speechSynthesis)window.speechSynthesis.cancel();
   if(STATE.homeMarker){STATE.homeMarker.setMap(null);STATE.homeMarker=null;}
   if(STATE.parkingMarker){STATE.parkingMarker.setMap(null);STATE.parkingMarker=null;}
+  perspSet(false);
   var mc=document.getElementById('maps-container');mc.classList.remove('on');document.getElementById('maps-div').innerHTML='';
   document.getElementById('sv-container').classList.remove('on');document.getElementById('sv-container').innerHTML='';
   var m3d=document.getElementById('map3d-container');m3d.style.display='none';m3d.innerHTML='';
@@ -12895,6 +12950,7 @@ function initSettPanel(){
   var decl=s.declination!==undefined?s.declination:0;
   var ds=document.getElementById('declination-slider');if(ds){ds.value=decl;document.getElementById('declination-val').textContent=(decl>=0?'+':'')+decl+'°';}
   try{renderSoonZoom();}catch(_szr){}
+  try{renderPersp();}catch(_pvr){}
   try{renderXSign();}catch(_xsr){} // ★v38: 交差点看板の設定を反映
   try{renderSpdAdj();}catch(_sar){} // ★v54: 発話タイミング（速度連動）の設定を反映
   try{renderDrGain();}catch(_dgr){} // ★v47: トンネル仮想速度の倍率を反映
@@ -13449,7 +13505,7 @@ WALK._applyMapStyle=function(map){
   }
 };
 WALK._buildMap=function(origin,cb){
-  var container=document.getElementById('maps-div');container.innerHTML='';
+  perspSet(false);var container=document.getElementById('maps-div');container.innerHTML='';
   document.getElementById('maps-container').classList.add('on');
   var map=new google.maps.Map(container,{
     center:{lat:origin.lat,lng:origin.lng},zoom:currentZoom(null,WALK_ZOOM),mapTypeId:'roadmap',
@@ -13470,6 +13526,7 @@ WALK.begin=function(){
   WALK.active=true;
   WALK.map=STATE.currentMap;
   document.body.classList.add('walk-mode');
+  perspSet(false); // ★PERSP: 徒歩モードは前の見え方のまま
   try{hideCarMarker();}catch(e){}
   WALK.ensureMarker().style.display='block';
   var pb=document.getElementById('btn-pause'); if(pb)pb.style.display='none';
