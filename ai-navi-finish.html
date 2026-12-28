@@ -4314,14 +4314,19 @@ function chatExecuteDest(cand, isWaypoint){
       if(STATE.lastLat&&STATE.lastLng){STATE.originGeoData={lat:STATE.lastLat,lng:STATE.lastLng};}
       rerouteToNewDestGeo(cand.name, geoData);
     }
-  } else {
+  } else homeStartOrFly(cand.name, geoData, function(){
     STATE.currentDest=cand.name;
     STATE.currentGeoData=geoData;
     STATE.currentDestTypes=cand.types||null;
     if(!(LIVE_ACK_ENABLE && STATE._liveAckAt && Date.now()-STATE._liveAckAt<LIVE_ACK_DUP_MS)) speakTTSOnly(cand.name+'へ案内を開始します。'); // ★LIVE_ACK 済みなら重ねない
     globe.rotateToTarget(geoData.lng,geoData.lat);
     setTimeout(function(){ startZoomFlow(cand.name,'live',geoData); }, 2200);
-  }
+  });
+}
+// ホーム画面で目的地が決まった時: 海外なら空港へ向かう流れ（飛行機の線の画面）、国内なら proceed
+function homeStartOrFly(name, geo, proceed){
+  if(typeof INTL==='undefined'||!INTL.divert){ proceed(); return; }
+  INTL.divert(name, geo, proceed);
 }
 
 // Places Text Search（JS APIのplacesライブラリ使用・CORS問題なし）。未ロード時はGeocodingにフォールバック
@@ -5638,6 +5643,10 @@ function liveExecutePlace(c, isWaypoint){
   try{ candListHide(); }catch(e){} // ★L
   var _ackLive=false; try{ _ackLive=!!(typeof LIVE!=='undefined' && LIVE.active); }catch(e){}
   liveStop('action');
+  try{
+    var _ap=document.getElementById('app');
+    if(_ap && _ap.style.display!=='none' && !isWaypoint && INTL.ENABLE && INTL.CAND_ENABLE && INTL.geoKind({lat:c.lat,lng:c.lng,addr:c.addr})==='OUT') _ackLive=false; // 直後の「目的地は海外です」と重ねない
+  }catch(e){}
   try{ if(_ackLive){ var _rv=STATE.routeVia; liveAck(c&&c.name, (_rv && _rv.dest && c && _liveDistM(_rv.dest.lat,_rv.dest.lng,c.lat,c.lng)<ROUTE_VIA_DEST_MATCH_M)?_rv.kw:''); } }catch(e){} // ★LIVE_ACK: すぐ返事
   try{ var di=document.getElementById('dest-input'); if(di && !isWaypoint) di.value=c.name; }catch(e){}
   // ★ホーム画面(#app表示中)かどうかは画面で判定する。前回の走行の状態フラグが残っていると、
@@ -6597,10 +6606,12 @@ function processConfirmYes(){
   STATE.geminiFlowData = null;
 
   if(flow === 'confirm_dest'){
-    STATE.currentDest = data.placeName;
-    STATE.currentGeoData = data.geoData;
-    globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
-    setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+    homeStartOrFly(data.placeName, data.geoData, function(){
+      STATE.currentDest = data.placeName;
+      STATE.currentGeoData = data.geoData;
+      globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
+      setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+    });
   } else if(flow === 'confirm_waypoint'){
     // 経由地: 現在のナビに割り込み
     addWaypointToNav(data.placeName, data.geoData);
@@ -6615,10 +6626,12 @@ function processConfirmYes(){
     if(inNav){
       addWaypointToNav(data.placeName, data.geoData);
     } else {
-      STATE.currentDest = data.placeName;
-      STATE.currentGeoData = data.geoData;
-      globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
-      setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+      homeStartOrFly(data.placeName, data.geoData, function(){
+        STATE.currentDest = data.placeName;
+        STATE.currentGeoData = data.geoData;
+        globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
+        setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+      });
     }
   }
 }
@@ -14923,6 +14936,35 @@ var INTL=(function(){
   M.isOverseas=function(res){
     var cc=M.countryOf(res);
     return !!cc&&cc!=='JP';   // country が取れない時は「国内」扱い＝前版の動作のまま
+  };
+
+  // ---- 座標と住所から海外かどうかを調べる（候補から選んだ時・マイクで決めた時）----
+  //   候補には国の情報が無い。日本の範囲の外なら海外、範囲内で日本の住所なら国内。
+  //   どちらとも言えない時（韓国など）だけ、座標から国を問い合わせる。失敗・時間切れは国内扱い。
+  M.CAND_ENABLE=true;     // ← false で、候補・マイクからは海外判定をしない前の動作に戻す
+  M.geoKind=function(geo){
+    if(!geo||!isFinite(geo.lat)||!isFinite(geo.lng)||(!geo.lat&&!geo.lng))return 'JP';
+    if(geo.lat<20.2||geo.lat>45.8||geo.lng<122.8||geo.lng>154.2)return 'OUT';
+    var a=String(geo.addr||'');
+    if(/^日本|〒|[0-9０-９]{3}-[0-9０-９]{4}|東京都|北海道|京都府|大阪府|[^\s、]{2,3}県/.test(a))return 'JP';
+    return '?';
+  };
+  M.divert=function(dest,geo,proceed){
+    var done=false,tm=null;
+    function fin(over){
+      if(done)return;done=true;if(tm)clearTimeout(tm);
+      if(over)M.startOverseas(dest,geo,false);else proceed();
+    }
+    if(!M.ENABLE||!M.CAND_ENABLE){fin(false);return;}
+    var k=M.geoKind(geo);
+    if(k!=='?'){fin(k==='OUT');return;}
+    var key=STATE.mapsApiKey||loadSt().mapsKey||'';
+    if(!key){fin(false);return;}
+    tm=setTimeout(function(){log('intl-geo',{r:'timeout'});fin(false);},4000);
+    fetch('https://maps.googleapis.com/maps/api/geocode/json?latlng='+geo.lat+','+geo.lng+'&result_type=country&language=ja&key='+key)
+      .then(function(x){return x.json();})
+      .then(function(d){var cc=M.countryOf(d&&d.results&&d.results[0]);log('intl-geo',{r:cc||'none'});fin(!!cc&&cc!=='JP');})
+      .catch(function(){log('intl-geo',{r:'err'});fin(false);});
   };
 
   // ---- 現在地（案内前なので watch はまだ動いていない） ----
