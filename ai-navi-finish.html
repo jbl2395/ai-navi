@@ -5074,7 +5074,9 @@ function candListEl(){
 // ★候補が2件以上の時の発話「候補は〇件あります。選択してください。」
 var CAND_SAY_ENABLE=true;
 var CAND_PICK_IDLE_MS=60*1000; // ★候補を選ぶ間は無音切断までの時間を60秒に（設定の秒数の方が長ければそちら）
-function candSayText(n){ return '候補は'+n+'件あります。選択してください。'; }
+function candSayText(n){ return (candMixed()?'海外と国内の候補が':'候補は')+n+'件あります。選択してください。'; }
+// 候補に海外（ABROAD）と国内の両方があるか
+function candMixed(){ var cs=LIVE.cands||[]; return cs.some(function(c){ return c.abroad; }) && cs.some(function(c){ return !c.abroad; }); }
 function candListShown(){ var el=document.getElementById('cand-list'); return !!(el && el.classList.contains('show') && el.children.length>=CAND_LIST_MIN); }
 // 検索結果に「どう話すか」を付ける（ホーム画面＝一覧から選ぶ／案内中＝声で選ぶ）
 function candSayAttach(res, nav){
@@ -5106,8 +5108,9 @@ function candListShow(how){
     b.querySelector('.cand-no').textContent=String(c.id);
     b.querySelector('.cand-nm').textContent=c.name||'';
     var meta=[];
+    if(c.abroad) meta.push(c.abroad); else if(candMixed()) meta.push(INTL.geoKind(c)==='OUT'?'海外':'国内');
     if(typeof c.rating==='number') meta.push('★'+c.rating.toFixed(1));
-    if(typeof c.distM==='number') meta.push(c.distM<1000?(Math.round(c.distM/10)*10+'m'):((Math.round(c.distM/100)/10)+'km'));
+    if(typeof c.distM==='number') meta.push(c.distM<1000?(Math.round(c.distM/10)*10+'m'):(c.distM>=1e6?(Math.round(c.distM/1000).toLocaleString('ja-JP')+'km'):((Math.round(c.distM/100)/10)+'km')));
     var m2=(c.open===true)?'営業中':((c.open===false)?'時間外':'');
     b.querySelector('.cand-meta').innerHTML=''; var m1=document.createElement('div'); m1.textContent=meta.join(' ');
     b.querySelector('.cand-meta').appendChild(m1);
@@ -5298,7 +5301,7 @@ var LIVE_TOOLS=[
   {name:'search_places',
    description:'行き先・立ち寄り先の候補を地図で検索する。ユーザーが場所名・施設名・ジャンル（コンビニ、ガソリンスタンド、トイレ、ラーメン屋等）を言ったら必ず最初にこれを呼ぶ。結果の候補をユーザーに短く伝え、どれにするか同意を得ること。',
    parameters:{type:'object', properties:{
-     query:{type:'string', description:'検索語。例:「セブンイレブン」「東京駅」「近くのガソリンスタンド」なら「ガソリンスタンド」'},
+     query:{type:'string', description:'検索語。例:「セブンイレブン」「東京駅」「近くのガソリンスタンド」なら「ガソリンスタンド」。国名・海外の都市名を言われたら省かずに入れる（「アメリカ 自由の女神」）'},
      nearby:{type:'boolean', description:'現在地の近く（立ち寄り・ジャンル検索）なら true。特定の地名・施設名で遠方も含めて探すなら false'}
    }, required:['query']}},
   {name:'set_destination',
@@ -5341,7 +5344,7 @@ function liveSystemPrompt(){
    +liveSpeedInstruction()
    +'規則:\n'
    +'1. 行き先・立ち寄り先の話が出たら、まず search_places で検索する。候補が1件なら名前と距離・方向を伝えて「こちらでよろしいですか？」と同意を求める。住所や座標を自分の知識で作らない。\n'
-   +(CAND_SAY_ENABLE?'1a. search_places の結果に say / instruction がある時（候補が2件以上）は、必ずその通りに話す。'+(nav?'案内中は「候補は◯件あります。」と言ってから番号と名前を読み上げ、声で選んでもらう。':'ホーム画面では「候補は◯件あります。選択してください。」とだけ言い、画面の一覧から選んでもらう（候補を読み上げない）。')+'\n':'')
+   +(CAND_SAY_ENABLE?'1a. search_places の結果に say / instruction がある時（候補が2件以上）は、必ずその通りに話す。'+(nav?'案内中は「候補は◯件あります。」と言ってから番号と名前を読み上げ、声で選んでもらう。':'ホーム画面では say の文（「候補は◯件あります。選択してください。」など）だけを言い、画面の一覧から選んでもらう（候補を読み上げない）。')+'\n':'')
    +(LIVE_SEARCH_ENABLE
      ?'1b. 「近くのラーメン屋」「評価の高いカフェ」「今開いてるガソリンスタンド」のようにジャンルで探す時は、search_places(query=ジャンル, nearby=true) で探す（「評価の高い」「今開いてる」も query に入れてよい。アプリが評価順・営業中で絞り込む）。'+(CAND_SAY_ENABLE?'候補の伝え方は 1a の通り。':'上位3件を「1.2キロ先の〇〇、2キロ先の△△」のように名前と距離（評価があれば★も）で短く伝え「どれにしますか？」と聞く。')
       +(nav?'案内中は画面を見られないので声だけで伝える。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で add_waypoint（寄り道）。「目的地を〇〇に変えて」なら set_destination。':'ホーム画面には候補の一覧も表示される。ユーザーが「〇〇にして」「2番目」と言ったら、その candidate_id で set_destination。')+'\n'
@@ -5553,6 +5556,104 @@ function _liveBearing(a1,o1,a2,o2){
   return (Math.atan2(y,x)/r+360)%360;
 }
 
+// ★ABROAD: 「アメリカ自由の女神」のように国名・海外の都市名がある時は、その国の中でも探して候補の先頭に置く
+//   ふだんの検索は日本・現在地の近くを優先するので、国内のレプリカや同名の店ばかりになる。false で前の動作に戻る
+var ABROAD_ENABLE=true, ABROAD_MAX=2, ABROAD_LIMIT_MS=5000;
+// [言葉, 国コード, 探す時の中心, 表示する国名, 都市なら1]
+var ABROAD_WORDS=[
+  ['アメリカ合衆国','US',40.71,-74.01,'アメリカ'],['アメリカ','US',40.71,-74.01,'アメリカ'],['米国','US',40.71,-74.01,'アメリカ'],
+  ['ニューヨーク','US',40.71,-74.01,'アメリカ',1],['ロサンゼルス','US',34.05,-118.24,'アメリカ',1],['ラスベガス','US',36.17,-115.14,'アメリカ',1],['サンフランシスコ','US',37.77,-122.42,'アメリカ',1],['ワシントン','US',38.9,-77.04,'アメリカ',1],['ホノルル','US',21.31,-157.86,'アメリカ',1],['ハワイ','US',21.31,-157.86,'アメリカ',1],
+  ['グアム','GU',13.44,144.79,'グアム',1],['サイパン','MP',15.19,145.75,'サイパン',1],
+  ['カナダ','CA',43.65,-79.38,'カナダ'],['メキシコ','MX',19.43,-99.13,'メキシコ'],['ブラジル','BR',-22.91,-43.17,'ブラジル'],['ペルー','PE',-12.05,-77.04,'ペルー'],['アルゼンチン','AR',-34.6,-58.38,'アルゼンチン'],
+  ['イギリス','GB',51.51,-0.13,'イギリス'],['ロンドン','GB',51.51,-0.13,'イギリス',1],['フランス','FR',48.86,2.35,'フランス'],['パリ','FR',48.86,2.35,'フランス',1],
+  ['イタリア','IT',41.9,12.5,'イタリア'],['ローマ','IT',41.9,12.5,'イタリア',1],['ドイツ','DE',52.52,13.4,'ドイツ'],['スペイン','ES',41.39,2.17,'スペイン'],['バルセロナ','ES',41.39,2.17,'スペイン',1],
+  ['スイス','CH',46.95,7.45,'スイス'],['オーストリア','AT',48.21,16.37,'オーストリア'],['オランダ','NL',52.37,4.9,'オランダ'],['ベルギー','BE',50.85,4.35,'ベルギー'],['ギリシャ','GR',37.98,23.73,'ギリシャ'],['デンマーク','DK',55.68,12.57,'デンマーク'],['フィンランド','FI',60.17,24.94,'フィンランド'],['ロシア','RU',55.76,37.62,'ロシア'],
+  ['トルコ','TR',41.01,28.98,'トルコ'],['エジプト','EG',30.04,31.24,'エジプト'],['ドバイ','AE',25.2,55.27,'アラブ首長国連邦',1],['インド','IN',28.61,77.21,'インド'],
+  ['オーストラリア','AU',-33.87,151.21,'オーストラリア'],['シドニー','AU',-33.87,151.21,'オーストラリア',1],['ニュージーランド','NZ',-36.85,174.76,'ニュージーランド'],
+  ['韓国','KR',37.57,126.98,'韓国'],['ソウル','KR',37.57,126.98,'韓国',1],['釜山','KR',35.18,129.08,'韓国',1],['台湾','TW',25.03,121.57,'台湾'],['台北','TW',25.03,121.57,'台湾',1],
+  ['中国','CN',39.9,116.4,'中国'],['北京','CN',39.9,116.4,'中国',1],['上海','CN',31.23,121.47,'中国',1],['香港','HK',22.32,114.17,'香港',1],['マカオ','MO',22.2,113.54,'マカオ',1],
+  ['タイ','TH',13.76,100.5,'タイ'],['バンコク','TH',13.76,100.5,'タイ',1],['ベトナム','VN',21.03,105.85,'ベトナム'],['シンガポール','SG',1.29,103.85,'シンガポール',1],['インドネシア','ID',-6.2,106.85,'インドネシア'],['フィリピン','PH',14.6,120.98,'フィリピン'],['マレーシア','MY',3.14,101.69,'マレーシア'],['カンボジア','KH',13.36,103.86,'カンボジア']
+].sort(function(a,b){ return b[0].length-a[0].length; });
+// 国名の後にこの言葉が続く時は、国内の店・地名・一般の言葉とみなす（アメリカ村、韓国料理、オランダ坂 など）
+var ABROAD_NOT_RE=/^(村|坂|橋|館|山|屋|街|通り|商館|風|式|製|車|人|語|字|産|系|軒|亭|楼|園|飯店|酒家|酒場|地方|自動車道|道|大使館|領事館|総領事館|料理|焼肉|居酒屋|食堂|食品|食材|雑貨|物産|パン屋|パブ|バー|カフェ|カレー|ラーメン|レストラン|バル|ピザ|マッサージ|コスメ|スーパー|教室|フェア|フェス|ン)/;
+var ABROAD_HOME_RE=/国内|日本|レプリカ|じゃな|ではな|近く|近所|最寄|周辺/;
+// 文の中の国名を探す。{w:言葉の情報, a:前, b:後} か null
+function abroadFind(t){
+  t=String(t||'');
+  for(var i=0;i<ABROAD_WORDS.length;i++){
+    var w=ABROAD_WORDS[i], k=t.indexOf(w[0]); if(k<0) continue;
+    var a=t.slice(0,k), b=t.slice(k+w[0].length);
+    if(ABROAD_NOT_RE.test(b.replace(/^[\s　]+/,''))) return null;
+    if(w[0].length<=3 && /^[ァ-ヴー]/.test(w[0]) && (/^[ァ-ヴー]/.test(b)||/[ァ-ヴー]$/.test(a))) return null; // タイヤ、パリミキ など
+    if(w[0]==='中国' && !/^(の|、|[\s　]|$)/.test(b)) return null; // 中国銀行、中国電力 など
+    return {w:w, a:a, b:b};
+  }
+  return null;
+}
+// 検索語（無ければユーザーの言葉）から、海外で探す内容を決める。海外の話でなければ null
+function abroadIntent(query, userText){
+  if(!ABROAD_ENABLE) return null;
+  var q=String(query||'').replace(/[（）()「」]/g,' '), u=String(userText||'').replace(/[（）()「」]/g,' ');
+  if(ABROAD_HOME_RE.test(q)||ABROAD_HOME_RE.test(u)) return null;
+  var trim=function(x){ return x.replace(/^(に?ある|の|、|,|[\s　])+|(本国|本土|本場)?(に?ある|の|、|,|[\s　])*$/g,'').replace(/^(本国|本土|本場)の?/,''); };
+  var h=abroadFind(q), rest;
+  if(h){ rest=(trim(h.a)+' '+trim(h.b)).trim(); }
+  else {
+    // AIが国名を省いて検索した時: ユーザーの言葉で、国名と検索語がつながっていれば採用
+    h=abroadFind(u); if(!h||!q) return null;
+    var hd=liveNorm(q).slice(0,2), af=liveNorm(trim(h.b)), bf=liveNorm(trim(h.a));
+    if(!(hd.length>=2 && af.indexOf(hd)===0) && !(bf && bf.slice(-liveNorm(q).length)===liveNorm(q))) return null;
+    rest=q;
+  }
+  if(!rest && !h.w[5]) return null; // 国名だけ
+  return {word:h.w[0], cc:h.w[1], lat:h.w[2], lng:h.w[3], country:h.w[4], rest:rest,
+          text:(h.w[0]+' '+rest).trim(), geo:(h.w[5]?(h.w[0]+' '+rest).trim():rest)};
+}
+// 指定の国の中で探す（住所検索は国を限定、店・施設の検索はその国の中心から）。cb(候補の配列)
+function abroadSearch(it, cb){
+  var fin=false, wait=2, geo=[], pl=[];
+  var out=function(why){
+    if(fin) return; fin=true; clearTimeout(tm);
+    var sure=geo.filter(function(c){ return !c._partial; }), weak=geo.filter(function(c){ return c._partial; });
+    var res=[];
+    sure.concat(pl, pl.length?[]:weak).forEach(function(c){
+      if(INTL.geoKind(c)==='JP') return;
+      for(var i=0;i<res.length;i++) if(_liveDistM(res[i].lat,res[i].lng,c.lat,c.lng)<1000){
+        if(!res[i]._pl && c._pl){ c._partial=false; res[i]=c; } // 同じ場所なら正式な名前と評価がある方
+        return;
+      }
+      res.push(c);
+    });
+    res=res.slice(0,ABROAD_MAX);
+    res.forEach(function(c){ c.abroad=it.country; c.city=it.country; });
+    try{_navLog('search-abroad',{cc:it.cc, q:it.rest.slice(0,16), g:geo.length, p:pl.length, n:res.length, why:why});}catch(e){}
+    cb(res);
+  };
+  var one=function(){ if(--wait===0) out('ok'); };
+  var tm=setTimeout(function(){ out('timeout'); }, ABROAD_LIMIT_MS);
+  var key=STATE.mapsApiKey||loadSt().mapsKey||'';
+  if(!key) one(); else
+  fetch('https://maps.googleapis.com/maps/api/geocode/json?address='+encodeURIComponent(it.geo)+'&components=country:'+it.cc+'&language=ja&key='+key)
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d && d.status==='OK') geo=d.results.filter(function(x){ return (x.types||[]).indexOf('country')<0; }).slice(0,2).map(function(x){
+        var l=x.geometry.location;
+        return {name:it.rest||it.word, addr:x.formatted_address, lat:l.lat, lng:l.lng, types:x.types||null, _partial:!!x.partial_match};
+      });
+    }).catch(function(){}).then(one);
+  try{
+    var svc=new google.maps.places.PlacesService(STATE.currentMap||document.createElement('div'));
+    svc.textSearch({query:it.text, region:it.cc.toLowerCase(), location:new google.maps.LatLng(it.lat,it.lng), radius:50000}, function(rs, st){
+      if(st===google.maps.places.PlacesServiceStatus.OK && rs) pl=rs.slice(0,5).map(function(p){
+        var c=_chatNormPlace(p); c._pl=true;
+        try{ if(typeof p.rating==='number'){ c.rating=p.rating; c.reviews=p.user_ratings_total||0; } }catch(e){}
+        return c;
+      });
+      one();
+    });
+  }catch(e){ one(); }
+}
+
 // 場所検索: Places(JS API) → 失敗時 Geocoding。現在地からの距離・進行方向前後を付けて返す
 function liveSearchPlaces(query, nearby, cb, opts){
   if(!query){ cb({ok:false, error:'検索語が空です'}); return; }
@@ -5594,6 +5695,7 @@ function liveSearchPlaces(query, nearby, cb, opts){
       });
     }
     try{ if(_si && _si.rating) list.sort(function(a,b){ return _searchRateScore(b)-_searchRateScore(a); }); }catch(e){} // ★LIVE_SEARCH(Q): 評価順
+    if(_abr) list=list.filter(function(c){ return c.abroad; }).concat(list.filter(function(c){ return !c.abroad; })); // ★ABROAD: 本場を先頭に
     list=list.slice(0,5);
     LIVE.cands=list.map(function(c,i){ c.id=i+1; return c; });
     LIVE._candsAt=Date.now(); LIVE._candsQuery=query;
@@ -5607,6 +5709,19 @@ function liveSearchPlaces(query, nearby, cb, opts){
       return o;
     })});
   };
+  // ★ABROAD: 国名がある時は、その国の候補を先頭に足す（案内中は海外へ行けないので対象外）
+  var _abr=null;
+  try{ if(!nearby && !(STATE.navStarted||STATE.navActive||STATE.navPaused)) _abr=abroadIntent(query, opts&&opts.userText); }catch(e){}
+  if(_abr){
+    var _fin0=finish;
+    finish=function(list, la, ln){
+      abroadSearch(_abr, function(ab){
+        var dom=(list||[]).filter(function(c){ return !ab.some(function(x){ return _liveDistM(x.lat,x.lng,c.lat,c.lng)<1000; }); });
+        dom.forEach(function(c){ if(INTL.geoKind(c)==='OUT' && !c.city) c.city='海外'; });
+        _fin0(ab.concat(dom), la, ln);
+      });
+    };
+  }
   var go=function(la, ln){
     // ★ホーム画面ではMaps JS(places)が未ロードのことがある。Geocodingは会社名・店名に弱いので、先に読み込んでからPlacesで探す
     if(!(window.google && google.maps && google.maps.places) && typeof loadMapsApi==='function' && !go._loaded){
@@ -6317,7 +6432,7 @@ function txtSystemPrompt(){
    +'返事の形: 入力窓に2行までしか表示できないので、1回の返事は30文字以内にする。前置きや箇条書きはしない。\n'
    +'規則:\n'
    +'1. 場所・施設名・住所・ジャンルが出たら、まず search_places で検索する。候補が1件なら「◯◯（市区町村）でよろしいですか？」の形で聞く。住所や座標を自分の知識で作らない。\n'
-   +(CAND_SAY_ENABLE?'1a. 結果に say がある時（候補が2件以上で画面に一覧が出た）は「候補は◯件あります。選択してください。」とだけ返す。\n':'')
+   +(CAND_SAY_ENABLE?'1a. 結果に say がある時（候補が2件以上で画面に一覧が出た）は say の文（「候補は◯件あります。選択してください。」など）だけをそのまま返す。\n':'')
    +(LIVE_SEARCH_ENABLE?'1b. 「近くのラーメン屋」「評価の高いカフェ」のようにジャンルで探す時は search_places(query=ジャンル, nearby=true)。画面に候補の一覧が出るので「'+(CAND_SAY_ENABLE?'候補は◯件あります。選択してください。':'近くに◯件あります。どれにしますか？')+'」とだけ返す。「〇〇にして」「2番目」と言われたらその candidate_id で set_destination。\n':'')
    +(TXT_WEBSEARCH_ENABLE?'1c. 営業時間・天気・ニュースなど最新の情報や、search_places で見つからない会社名・施設名は web_search で調べる（見つかった正式名称・住所で search_places し直す）。\n':'')
    +'2. ユーザーが「はい」「それで」「OK」など同意したら set_destination を呼ぶ。同意がない限り呼ばない。\n'
