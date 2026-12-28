@@ -4314,19 +4314,22 @@ function chatExecuteDest(cand, isWaypoint){
       if(STATE.lastLat&&STATE.lastLng){STATE.originGeoData={lat:STATE.lastLat,lng:STATE.lastLng};}
       rerouteToNewDestGeo(cand.name, geoData);
     }
-  } else homeStartOrFly(cand.name, geoData, function(){
+  } else homeStartOrFly(cand.name, geoData, function(wait){
     STATE.currentDest=cand.name;
     STATE.currentGeoData=geoData;
     STATE.currentDestTypes=cand.types||null;
     if(!(LIVE_ACK_ENABLE && STATE._liveAckAt && Date.now()-STATE._liveAckAt<LIVE_ACK_DUP_MS)) speakTTSOnly(cand.name+'へ案内を開始します。'); // ★LIVE_ACK 済みなら重ねない
     globe.rotateToTarget(geoData.lng,geoData.lat);
-    setTimeout(function(){ startZoomFlow(cand.name,'live',geoData); }, 2200);
+    setTimeout(function(){ startZoomFlow(cand.name,'live',geoData); }, wait);
   });
 }
 // ホーム画面で目的地が決まった時: 海外なら空港へ向かう流れ（飛行機の線の画面）、国内なら proceed
 function homeStartOrFly(name, geo, proceed){
-  if(typeof INTL==='undefined'||!INTL.divert){ proceed(); return; }
-  INTL.divert(name, geo, proceed);
+  if(typeof INTL==='undefined'||!INTL.divert){ proceed(2200); return; }
+  // 調べている間に地球を目的地へ向けておく。調べた時間の分だけ、その後の待ちを短くする
+  var t0=Date.now();
+  if(INTL.ENABLE&&INTL.CAND_ENABLE&&INTL.geoKind(geo)!=='OUT') globe.rotateToTarget(geo.lng,geo.lat);
+  INTL.divert(name, geo, function(){ proceed(Math.max(600, 2200-(Date.now()-t0))); });
 }
 
 // Places Text Search（JS APIのplacesライブラリ使用・CORS問題なし）。未ロード時はGeocodingにフォールバック
@@ -5157,7 +5160,7 @@ var LIVE_ACK_DUP_MS=4000; // この間はホーム画面の「〇〇へ案内を
 function liveAck(name, via){
   if(!LIVE_ACK_ENABLE) return false;
   var m=(via?(via+'経由で、'):'')+(name||'目的地')+'までのルートを探します。少々お待ちください。';
-  STATE._liveAckAt=Date.now();
+  STATE._liveAckAt=Date.now(); STATE._liveAckLen=m.length;
   try{_navLog('live-ack',{msg:m.slice(0,40)});}catch(e){}
   try{ speakTTSOnly(m); }catch(e){}
   return true;
@@ -6606,11 +6609,11 @@ function processConfirmYes(){
   STATE.geminiFlowData = null;
 
   if(flow === 'confirm_dest'){
-    homeStartOrFly(data.placeName, data.geoData, function(){
+    homeStartOrFly(data.placeName, data.geoData, function(wait){
       STATE.currentDest = data.placeName;
       STATE.currentGeoData = data.geoData;
       globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
-      setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+      setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, wait);
     });
   } else if(flow === 'confirm_waypoint'){
     // 経由地: 現在のナビに割り込み
@@ -6626,11 +6629,11 @@ function processConfirmYes(){
     if(inNav){
       addWaypointToNav(data.placeName, data.geoData);
     } else {
-      homeStartOrFly(data.placeName, data.geoData, function(){
+      homeStartOrFly(data.placeName, data.geoData, function(wait){
         STATE.currentDest = data.placeName;
         STATE.currentGeoData = data.geoData;
         globe.rotateToTarget(data.geoData.lng,data.geoData.lat);
-        setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, 2200);
+        setTimeout(function(){ startZoomFlow(data.placeName, 'live', data.geoData); }, wait);
       });
     }
   }
@@ -14941,7 +14944,8 @@ var INTL=(function(){
   // ---- 座標と住所から海外かどうかを調べる（候補から選んだ時・マイクで決めた時）----
   //   候補には国の情報が無い。日本の範囲の外なら海外、範囲内で日本の住所なら国内。
   //   どちらとも言えない時（韓国など）だけ、座標から国を問い合わせる。失敗・時間切れは国内扱い。
-  M.CAND_ENABLE=true;     // ← false で、候補・マイクからは海外判定をしない前の動作に戻す
+  M.CAND_ENABLE=true;     // ← false で、候補・マイクからは海外・離島の判定をしない前の動作に戻す
+  var SHIP_LIMIT=6000;    // 船が要るかを調べる上限。過ぎたら普通の案内に進む
   M.geoKind=function(geo){
     if(!geo||!isFinite(geo.lat)||!isFinite(geo.lng)||(!geo.lat&&!geo.lng))return 'JP';
     if(geo.lat<20.2||geo.lat>45.8||geo.lng<122.8||geo.lng>154.2)return 'OUT';
@@ -14950,10 +14954,14 @@ var INTL=(function(){
     return '?';
   };
   M.divert=function(dest,geo,proceed){
-    var done=false,tm=null;
+    var done=false,tm=null,my=(M._divSeq=(M._divSeq||0)+1);
+    function alive(){return my===M._divSeq;}     // 調べている間に別の目的地を選んだら、古い方は捨てる
     function fin(over){
       if(done)return;done=true;if(tm)clearTimeout(tm);
-      if(over)M.startOverseas(dest,geo,false);else proceed();
+      if(!alive())return;
+      if(over)M.startOverseas(dest,geo,false);
+      else if(M.ENABLE&&M.CAND_ENABLE)M.shipCheck(dest,geo,SHIP_LIMIT,alive,proceed);
+      else proceed();
     }
     if(!M.ENABLE||!M.CAND_ENABLE){fin(false);return;}
     var k=M.geoKind(geo);
@@ -15623,13 +15631,19 @@ var INTL=(function(){
   //   海外 → 空港へ。国内 → 経路を先読みして、船が要るときだけ選択画面。
   //   それ以外は proceed() を呼んで前版とまったく同じ流れに戻す。
   M.route=function(dest,geo,geoRes,proceed){
+    if(M.isOverseas(geoRes)){M.startOverseas(dest,geo,false);return;}
+    M.shipCheck(dest,geo,14000,null,proceed);
+  };
+  // 国内の目的地へ船が要るかを調べる。要れば選択画面、要らなければ（分からない時も）proceed。
+  //   limit: 待つ上限（ミリ秒）。alive: false を返したら何もしない（別の目的地に変わった時）
+  M.shipCheck=function(dest,geo,limit,alive,proceed){
     var done=false;
-    function go(){if(done)return;done=true;try{proceed();}catch(e){}}
+    function live(){return !alive||alive();}
+    function go(){if(done)return;done=true;if(!live())return;try{proceed();}catch(e){}}
     try{
-      if(M.isOverseas(geoRes)){done=true;M.startOverseas(dest,geo,false);return;}
       if(!M.FERRY_ENABLE){go();return;}
       try{setStatus('CHECKING: ルートを確認しています...');}catch(e){}
-      var tm=setTimeout(function(){log('fry-pre',{r:'timeout'});go();},14000);
+      var tm=setTimeout(function(){log('fry-pre',{r:'timeout'});go();},limit);
       loadMapsApi(function(ok){
         if(!ok){clearTimeout(tm);go();return;}
         M._fix(function(o){
@@ -15642,6 +15656,9 @@ var INTL=(function(){
           },function(res,status){
             if(done)return;
             clearTimeout(tm);
+            if(!live()){done=true;return;}
+            // 混雑・通信などの失敗は「車では行けない」ではないので、普通の案内に進む
+            if(status!==google.maps.DirectionsStatus.OK&&status!=='ZERO_RESULTS'&&status!=='NOT_FOUND'){log('fry-pre',{r:'err-'+status});go();return;}
             if(status!==google.maps.DirectionsStatus.OK||!res||!res.routes||!res.routes[0]){
               log('fry-pre',{r:'noroute-'+status});
               done=true;askIsland(dest,geo,null);return;          // 車では行けない＝離島
@@ -15708,7 +15725,10 @@ var INTL=(function(){
       '<button id="fry-quit" type="button">案内をやめる</button>';
     document.body.appendChild(s);
 
-    $('fry-ask-cancel').addEventListener('click',hideAsk);
+    $('fry-ask-cancel').addEventListener('click',function(){
+      hideAsk();
+      try{STATE._resumeAutoStart=false;globe.startSpin();setStatus('ENTER DESTINATION');}catch(e){}
+    });
     $('fry-go').addEventListener('click',onGuideStart);
     $('fry-quit').addEventListener('click',function(){
       if(!window.confirm('フェリーの案内をやめますか？'))return;
@@ -15739,7 +15759,12 @@ var INTL=(function(){
       sea.onclick=null;
     }
     $('fry-ask').classList.add('on');
-    say('この目的地へは船か飛行機が必要です。行き方を選んでください。');
+    // 直前の「〇〇までのルートを探します。…」を途中で切らないよう、言い終わる頃まで待つ
+    var w=0;try{w=(STATE._liveAckAt||0)+(STATE._liveAckLen||0)*160+500-Date.now();}catch(e){}
+    var tok=M._askTok=(M._askTok||0)+1;
+    setTimeout(function(){
+      if(tok===M._askTok&&$('fry-ask').classList.contains('on'))say('この目的地へは船か飛行機が必要です。行き方を選んでください。');
+    },Math.max(0,Math.min(9000,w)));
     log('fry-ask',{d:String(dest).slice(0,16),ferry:!!fr});
   }
 
