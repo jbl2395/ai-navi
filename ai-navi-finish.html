@@ -9847,11 +9847,11 @@ var GLOBE_TEX={
 };
 // 地球を1つ描く部品。ホーム画面と海外ルートの画面で共通。
 //   画布は地球の直径の1.36倍にする（余白にふちの光を描く）。
-function makeEarth(canvas,fadeMs){
+function makeEarth(canvas,fadeMs,px){
   var opt={alpha:true,premultipliedAlpha:true,antialias:false};
   var gl=canvas.getContext('webgl',opt)||canvas.getContext('experimental-webgl',opt);
   if(!gl)return null;
-  var SIZE=1024,LIGHT=[-0.95,0.28,0.32],D2R=Math.PI/180;
+  var SIZE=px||1024,LIGHT=[-0.95,0.28,0.32],D2R=Math.PI/180;
   canvas.width=SIZE;canvas.height=SIZE;
   var VS='attribute vec2 a_pos;varying vec2 v;void main(){v=a_pos;gl_Position=vec4(a_pos,0.0,1.0);}';
   var FS='precision highp float;varying vec2 v;uniform sampler2D u_day,u_cloud,u_night,u_sea;uniform float u_lon,u_lat,u_fade;uniform vec3 u_light;'+
@@ -9865,15 +9865,15 @@ function makeEarth(canvas,fadeMs){
     'vec3 gc=vec3(0.16,0.40,1.0)*glow;'+
     'if(r>1.004){gl_FragColor=vec4(gc,glow)*u_fade;return;}'+
     'vec3 n=vec3(d,sqrt(max(0.0,1.0-r*r)));vec3 q=rot(n);vec2 t=uv(q);'+
+    'float s=dot(n,l);float k=smoothstep(-0.12,0.28,s);float c0=texture2D(u_cloud,t).r;float cd=pow(smoothstep(0.03,0.85,c0),0.8);vec3 col=vec3(0.0);'+
+    'if(k>0.0){'+ // 真っ暗な側では昼の色の計算を省く
     'vec3 day=pow(texture2D(u_day,t).rgb,vec3(1.75))*1.1;float sea=texture2D(u_sea,t).r;float lu=dot(day,vec3(0.3,0.5,0.2));'+
     'vec3 water=vec3(0.001,0.040,0.21)+min(lu,0.35)*vec3(0.03,0.42,0.65);'+
     'day=mix(mix(day,vec3(lu),0.25),water,sea*0.93*(1.0-smoothstep(0.35,0.7,lu)));'+
-    'float c0=texture2D(u_cloud,t).r;float cd=pow(smoothstep(0.03,0.85,c0),0.8);'+
     'float sh=smoothstep(0.1,0.9,texture2D(u_cloud,uv(rot(normalize(n+l*0.007)))).r);'+
-    'float s=dot(n,l);float k=smoothstep(-0.12,0.28,s);'+
-    'vec3 col=day*(1.0-sh*0.45);'+
+    'col=day*(1.0-sh*0.45);'+
     'col=mix(col,vec3(0.93,0.96,1.0)*(0.72+0.38*c0),cd*0.93);'+
-    'col*=max(s,0.0)*1.15+0.03;'+
+    'col*=max(s,0.0)*1.15+0.03;}'+
     'vec3 city=vec3(1.0,0.68,0.32)*smoothstep(0.10,0.55,texture2D(u_night,t).r)*1.5;'+
     'col=mix(city*(1.0-cd*0.7)+vec3(0.0002,0.0006,0.002),col,k);'+
     'col+=vec3(0.10,0.30,0.95)*pow(1.0-n.z,2.1)*(0.012+0.95*smoothstep(-0.15,0.6,s));'+
@@ -9923,27 +9923,37 @@ function makeEarth(canvas,fadeMs){
   };
 }
 var globe=(function(){
-  var canvas=document.getElementById('globe-canvas'),earth=makeEarth(canvas,1500);
+  var canvas=document.getElementById('globe-canvas'),earth=makeEarth(canvas,1500,768); // 写真の細かさは768でほぼ出し切れる。1024より描く量が約4割少ない
   if(!earth)return{rotateToTarget:function(){},startSpin:function(){}};
   var SPIN=0.24,D2R=Math.PI/180,LAT0=22*D2R,last=0;
   var lon=140*D2R,lat=LAT0,tLon=lon,tLat=LAT0,spinning=true;
   // 指（パソコンではマウス）で回す。目的地へ向いている間は受け付けない。GLOBE_DRAG=false で前の動きに戻る。
-  var GLOBE_DRAG=true,LAT_MAX=80*D2R,V_MAX=6,BACK_MS=3000; // 離してから BACK_MS 後に傾きを元へ戻し始める
-  var drag=null,vLon=-SPIN,vLat=0,backAt=0,wrap=document.getElementById('globe-wrap');
+  var GLOBE_DRAG=true,LAT_MAX=89*D2R,V_MAX=6,BACK_MS=3000; // 離してから BACK_MS 後に傾きを元へ戻し始める
+  var drag=null,lagAt=0,vLon=-SPIN,vLat=0,backAt=0,wrap=document.getElementById('globe-wrap');
   function tilt(v){lat=Math.max(-LAT_MAX,Math.min(LAT_MAX,v));}
   function cap(v){return Math.max(-V_MAX,Math.min(V_MAX,v));}
-  function drop(e){if(!drag||(e&&e.pointerId!==drag.id))return;if(performance.now()-drag.t>80)vLon=vLat=0;drag=null;backAt=performance.now()+BACK_MS;}
+  // 時刻は指の動きが起きた時刻(timeStamp)で測る。描画が一瞬遅れても、払った勢いが消えない。
+  function drop(e){
+    if(!drag||e.pointerId!==drag.id)return;
+    var g=drag;drag=null;if(!g.on)return; // 触れただけなら、止めずに回り続ける
+    if(e.timeStamp-g.t>120)vLon=vLat=0;   // 止めてから離した時は勢いを付けない
+    backAt=performance.now()+BACK_MS;
+  }
   if(GLOBE_DRAG){
     wrap.addEventListener('pointerdown',function(e){
       if(drag||!spinning||!earth.ready()||(e.pointerType==='mouse'&&e.button!==0))return;
       var b=wrap.getBoundingClientRect(),R=b.width/2;
       if(Math.hypot(e.clientX-b.left-R,e.clientY-b.top-R)>R*1.05)return; // 丸い地球の上だけ
-      drag={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now(),R:R};vLon=vLat=0;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,t:e.timeStamp,R:R,on:false};
       try{wrap.setPointerCapture(e.pointerId);}catch(_pc){}
     });
     wrap.addEventListener('pointermove',function(e){
       if(!drag||e.pointerId!==drag.id)return;
-      var now=performance.now(),dt=Math.max(0.004,(now-drag.t)/1000);
+      if(!drag.on){ // 少し動いたら回し始める
+        if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;
+        drag.on=true;drag.x=e.clientX;drag.y=e.clientY;drag.t=e.timeStamp;vLon=vLat=0;return;
+      }
+      var now=e.timeStamp,dt=Math.max(0.004,(now-drag.t)/1000);
       var dx=-(e.clientX-drag.x)/drag.R/Math.max(0.4,Math.cos(lat)),dy=(e.clientY-drag.y)/drag.R; // 触った所が指に付いてくる量
       lon+=dx;tilt(lat+dy);
       vLon=cap(vLon*0.6+dx/dt*0.4);vLat=cap(vLat*0.6+dy/dt*0.4);
@@ -9953,17 +9963,17 @@ var globe=(function(){
   }
   function render(now){
     requestAnimationFrame(render);
-    var dt=Math.min(0.1,Math.max(0,(now-last)/1000));last=now;
+    var raw=(now-last)/1000,dt=Math.min(0.1,Math.max(0,raw));last=now;
     if(!earth.ready()||canvas.offsetParent===null)return; // 案内中（ホームが隠れている間）は描かない
     var k=1-Math.exp(-1.8*dt);
-    if(drag){ // 指で回している間は自動で回さない
-      if(now-drag.t>80)vLon=vLat=0; // 止めてから離した時は勢いを付けない
-    }else if(spinning){
-      var f=Math.exp(-1.6*dt);vLon=(vLon+SPIN)*f-SPIN;vLat*=f; // 勢いを弱めながら、ふだんの回り方に戻す
+    if(drag&&dt>=0.1&&now-lagAt>3000){lagAt=now;try{_navLog('globe-lag',{ms:Math.round(raw*1000)});}catch(_gl){}} // 指で回している間に描画が止まった記録
+    if(drag&&drag.on){} // 指で回している間は自動で回さない
+    else if(spinning){
+      var f=Math.exp(-(vLon>-SPIN&&vLon<SPIN?6:1.6)*dt);vLon=(vLon+SPIN)*f-SPIN;vLat*=f; // 勢いを弱めながら、ふだんの回り方に戻す
       lon+=vLon*dt;tilt(lat+vLat*dt);
     }else{var d=(tLon-lon)%(Math.PI*2);if(d>Math.PI)d-=Math.PI*2;if(d<-Math.PI)d+=Math.PI*2;lon+=d*k;}
     if(!spinning)lat+=(tLat-lat)*k;
-    else if(!drag&&now>backAt)lat+=(LAT0-lat)*(backAt?1-Math.exp(-0.8*dt):k);
+    else if(!(drag&&drag.on)&&now>backAt)lat+=(LAT0-lat)*(backAt?1-Math.exp(-0.8*dt):k);
     earth.draw(lon,lat);
   }
   requestAnimationFrame(render);
