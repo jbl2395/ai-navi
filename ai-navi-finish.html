@@ -40,7 +40,7 @@ html,body{
 #title-main::before,#title-main::after{content:'';position:absolute;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(0,200,255,0.5),transparent);}
 #title-main::before{top:-10px;}#title-main::after{bottom:-10px;}
 #title-sub{margin-top:12px;font-size:clamp(9px,2.5vw,13px);letter-spacing:0.45em;color:rgba(0,200,255,0.7);text-transform:uppercase;}
-#globe-wrap{position:relative;z-index:5;width:min(58vw,58vh);height:min(58vw,58vh);flex-shrink:0;}
+#globe-wrap{position:relative;z-index:5;width:min(58vw,58vh);height:min(58vw,58vh);flex-shrink:0;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
 #globe-canvas{position:absolute;left:-18%;top:-18%;width:136%;height:136%;display:block;pointer-events:none;}
 #home-stars{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;}
 #input-area{position:relative;z-index:10;width:min(92vw,400px);margin-top:26px;opacity:0;transform:translateY(20px);transition:opacity 0.8s ease,transform 0.8s ease;pointer-events:none;}
@@ -9927,19 +9927,49 @@ var globe=(function(){
   if(!earth)return{rotateToTarget:function(){},startSpin:function(){}};
   var SPIN=0.24,D2R=Math.PI/180,LAT0=22*D2R,last=0;
   var lon=140*D2R,lat=LAT0,tLon=lon,tLat=LAT0,spinning=true;
+  // 指（パソコンではマウス）で回す。目的地へ向いている間は受け付けない。GLOBE_DRAG=false で前の動きに戻る。
+  var GLOBE_DRAG=true,LAT_MAX=80*D2R,V_MAX=6,BACK_MS=3000; // 離してから BACK_MS 後に傾きを元へ戻し始める
+  var drag=null,vLon=-SPIN,vLat=0,backAt=0,wrap=document.getElementById('globe-wrap');
+  function tilt(v){lat=Math.max(-LAT_MAX,Math.min(LAT_MAX,v));}
+  function cap(v){return Math.max(-V_MAX,Math.min(V_MAX,v));}
+  function drop(e){if(!drag||(e&&e.pointerId!==drag.id))return;if(performance.now()-drag.t>80)vLon=vLat=0;drag=null;backAt=performance.now()+BACK_MS;}
+  if(GLOBE_DRAG){
+    wrap.addEventListener('pointerdown',function(e){
+      if(drag||!spinning||!earth.ready()||(e.pointerType==='mouse'&&e.button!==0))return;
+      var b=wrap.getBoundingClientRect(),R=b.width/2;
+      if(Math.hypot(e.clientX-b.left-R,e.clientY-b.top-R)>R*1.05)return; // 丸い地球の上だけ
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now(),R:R};vLon=vLat=0;
+      try{wrap.setPointerCapture(e.pointerId);}catch(_pc){}
+    });
+    wrap.addEventListener('pointermove',function(e){
+      if(!drag||e.pointerId!==drag.id)return;
+      var now=performance.now(),dt=Math.max(0.004,(now-drag.t)/1000);
+      var dx=-(e.clientX-drag.x)/drag.R/Math.max(0.4,Math.cos(lat)),dy=(e.clientY-drag.y)/drag.R; // 触った所が指に付いてくる量
+      lon+=dx;tilt(lat+dy);
+      vLon=cap(vLon*0.6+dx/dt*0.4);vLat=cap(vLat*0.6+dy/dt*0.4);
+      drag.x=e.clientX;drag.y=e.clientY;drag.t=now;
+    });
+    ['pointerup','pointercancel','lostpointercapture'].forEach(function(ev){wrap.addEventListener(ev,drop);});
+  }
   function render(now){
     requestAnimationFrame(render);
     var dt=Math.min(0.1,Math.max(0,(now-last)/1000));last=now;
     if(!earth.ready()||canvas.offsetParent===null)return; // 案内中（ホームが隠れている間）は描かない
     var k=1-Math.exp(-1.8*dt);
-    if(spinning){lon-=SPIN*dt;}else{var d=(tLon-lon)%(Math.PI*2);if(d>Math.PI)d-=Math.PI*2;if(d<-Math.PI)d+=Math.PI*2;lon+=d*k;}
-    lat+=((spinning?LAT0:tLat)-lat)*k;
+    if(drag){ // 指で回している間は自動で回さない
+      if(now-drag.t>80)vLon=vLat=0; // 止めてから離した時は勢いを付けない
+    }else if(spinning){
+      var f=Math.exp(-1.6*dt);vLon=(vLon+SPIN)*f-SPIN;vLat*=f; // 勢いを弱めながら、ふだんの回り方に戻す
+      lon+=vLon*dt;tilt(lat+vLat*dt);
+    }else{var d=(tLon-lon)%(Math.PI*2);if(d>Math.PI)d-=Math.PI*2;if(d<-Math.PI)d+=Math.PI*2;lon+=d*k;}
+    if(!spinning)lat+=(tLat-lat)*k;
+    else if(!drag&&now>backAt)lat+=(LAT0-lat)*(backAt?1-Math.exp(-0.8*dt):k);
     earth.draw(lon,lat);
   }
   requestAnimationFrame(render);
   return{
-    rotateToTarget:function(lng,la){tLon=lng*D2R;tLat=(typeof la==='number'&&isFinite(la))?la*D2R:LAT0;spinning=false;},
-    startSpin:function(){spinning=true;},
+    rotateToTarget:function(lng,la){tLon=lng*D2R;tLat=(typeof la==='number'&&isFinite(la))?la*D2R:LAT0;spinning=false;drag=null;},
+    startSpin:function(){spinning=true;drag=null;vLon=-SPIN;vLat=0;backAt=0;},
     _st:function(){return{ready:earth.ready(),lon:lon/D2R,lat:lat/D2R,spinning:spinning};}
   };
 })();
