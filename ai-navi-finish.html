@@ -3281,9 +3281,16 @@ function unlockAudio(){
   try{ prefetchCoreTts(); }catch(e){} // ★TTS恒久化: 通信のある時に定型フレーズを先読みキャッシュ
 }
 
-document.addEventListener('touchstart', function onFirstTouch(){
+// ホーム画面の地球儀を触った操作か。音の解錠・復帰は iPhone で画面が一瞬止まるので、
+// 地球を回す操作では行わない（ボタンや入力欄を触った時に行う）。
+function _onGlobe(e){
+  try{ return !!(e&&e.target&&e.target.closest&&e.target.closest('#globe-wrap')); }catch(_og){ return false; }
+}
+document.addEventListener('touchstart', function onFirstTouch(e){
+  if(_onGlobe(e)) return; // 次に別の所を触った時に解錠する
+  document.removeEventListener('touchstart', onFirstTouch);
   unlockAudio();
-}, {once: true, passive: true});
+}, {passive: true});
 
 // ============================================================
 // ★無音復帰(対策A): Bluetooth通話(HFP)切断後にメディア(A2DP)経路が
@@ -3440,8 +3447,9 @@ function _audioHintShow(on){
   el.style.display='block';
 }
 // iOSで音の解錠に効くのは touchend / click。音声が死んでいる時のタップで丸ごと復帰させる。
-function _onGestureAudio(){
+function _onGestureAudio(e){
   try{
+    if(_onGlobe(e)) return;
     if(typeof CHAT!=='undefined' && CHAT.active) return; // マイク聞き取り中のセッションは触らない
     if(!STATE.audioUnlocked || _audioBroken()) recoverAudioSession('tap',false);
   }catch(e){}
@@ -9847,11 +9855,11 @@ var GLOBE_TEX={
 };
 // 地球を1つ描く部品。ホーム画面と海外ルートの画面で共通。
 //   画布は地球の直径の1.36倍にする（余白にふちの光を描く）。
-function makeEarth(canvas,fadeMs,px){
+function makeEarth(canvas,fadeMs){
   var opt={alpha:true,premultipliedAlpha:true,antialias:false};
   var gl=canvas.getContext('webgl',opt)||canvas.getContext('experimental-webgl',opt);
   if(!gl)return null;
-  var SIZE=px||1024,LIGHT=[-0.95,0.28,0.32],D2R=Math.PI/180;
+  var SIZE=1024,LIGHT=[-0.95,0.28,0.32],D2R=Math.PI/180;
   canvas.width=SIZE;canvas.height=SIZE;
   var VS='attribute vec2 a_pos;varying vec2 v;void main(){v=a_pos;gl_Position=vec4(a_pos,0.0,1.0);}';
   var FS='precision highp float;varying vec2 v;uniform sampler2D u_day,u_cloud,u_night,u_sea;uniform float u_lon,u_lat,u_fade;uniform vec3 u_light;'+
@@ -9923,7 +9931,7 @@ function makeEarth(canvas,fadeMs,px){
   };
 }
 var globe=(function(){
-  var canvas=document.getElementById('globe-canvas'),earth=makeEarth(canvas,1500,768); // 写真の細かさは768でほぼ出し切れる。1024より描く量が約4割少ない
+  var canvas=document.getElementById('globe-canvas'),earth=makeEarth(canvas,1500);
   if(!earth)return{rotateToTarget:function(){},startSpin:function(){}};
   var SPIN=0.24,D2R=Math.PI/180,LAT0=22*D2R,last=0;
   var lon=140*D2R,lat=LAT0,tLon=lon,tLat=LAT0,spinning=true;
@@ -9966,7 +9974,7 @@ var globe=(function(){
     var raw=(now-last)/1000,dt=Math.min(0.1,Math.max(0,raw));last=now;
     if(!earth.ready()||canvas.offsetParent===null)return; // 案内中（ホームが隠れている間）は描かない
     var k=1-Math.exp(-1.8*dt);
-    if(drag&&dt>=0.1&&now-lagAt>3000){lagAt=now;try{_navLog('globe-lag',{ms:Math.round(raw*1000)});}catch(_gl){}} // 指で回している間に描画が止まった記録
+    if((drag||now<backAt)&&dt>=0.1&&now-lagAt>1000){lagAt=now;try{_navLog('globe-lag',{ms:Math.round(raw*1000),up:drag?0:1});}catch(_gl){}} // 回している間・離した直後(up:1)に描画が止まった記録
     if(drag&&drag.on){} // 指で回している間は自動で回さない
     else if(spinning){
       var f=Math.exp(-(vLon>-SPIN&&vLon<SPIN?6:1.6)*dt);vLon=(vLon+SPIN)*f-SPIN;vLat*=f; // 勢いを弱めながら、ふだんの回り方に戻す
