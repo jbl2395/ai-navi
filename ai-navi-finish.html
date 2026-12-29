@@ -1509,6 +1509,17 @@ var ARRIVE_NEAR_M = 120;   // 目的地への最接近がこの距離以内に�
 var ARRIVE_RECEDE_M = 15;  // そこから この距離以上離れたら到着候補とみなす（★P2改: 30→15にシビア化。ただし発動は「青線から外れ、かつ道路外」の場合のみ）
 // ★④ グローバル到着判定: ステップ進行に依存せず、目的地ピンにこの距離以内で到着扱い（取りこぼし防止）
 var ARRIVE_GLOBAL_M = 45;
+// ★到着の精度: 旧実装は最後の区間で目的地まで直線110m(または45m)に入ると、走行中でも到着と言っていた。
+//   新: 青線の終わりの直前・目的地のすぐそば・通り過ぎた・駐車場に入った・停まった、のどれかで到着とする（_arriveTick）。
+//   ARRIVE_TUNE_ENABLE=false で前の動きに戻る。
+var ARRIVE_TUNE_ENABLE = true;
+var ARRIVE_PIN_M = 20;                              // 目的地の点にこの距離以内
+var ARRIVE_LEAD_SEC = 2, ARRIVE_LEAD_MIN_M = 12, ARRIVE_LEAD_MAX_M = 30; // 青線の終わりの何秒前に言うか（速度連動）
+var ARRIVE_PASS_NEAR_M = 60, ARRIVE_PASS_GROW_M = 12;  // ここまで近づいた後、これだけ離れたら通過
+var ARRIVE_SIDE_M = 15, ARRIVE_SIDE_KMH = 15;       // 青線から外れてゆっくり走っている＝駐車場
+var ARRIVE_ZONE_M = 110;                            // 駐車場・停車で到着とみなす範囲
+var ARRIVE_STOP_M = 60, ARRIVE_STOP_MS = 40000, ARRIVE_STOP_FAR_MS = 90000; // 停車（信号待ちと区別するため長め）
+var ARRIVE_STILL_M = 8;                             // この範囲から出なければ停車中
 // ★フェーズ3: 目的地までの「残り走行距離」（ルート上の残距離）がこの値未満になったらラッチ。
 //   ラッチ中のリルートは元のポリラインへ戻す発想を捨て（元々経由点なしの現在地→目的地
 //   全再計算のため）、前向き・クリーン候補を第一曲がり距離の適応条件を待たずに即採用して
@@ -1902,7 +1913,7 @@ var NAVLOG_KEY='ainavi_navlog', NAVLOG_MAX=1000;
 //   すぐ溢れて先頭から捨てられるため、原因解析に要るタグ（トンネル・DR・リルート・案内開始）は
 //   こちらに最大 NAVKEY_MAX 件だけ残す。件数が少ないので push のたびに即 localStorage へ書き出す。
 var NAVKEY_KEY='ainavi_navkeylog', NAVKEY_MAX=100;
-var NAVKEY_RE=/^(tnl-|nav-start|dr-enter|dr-exit|dr-clamp|reroute|miss-turn-near|near-dest-reroute|startsay-|approach-|snap-o|gps-drop|straight-say|chime|guideline|audio-recover|resume-)/;
+var NAVKEY_RE=/^(tnl-|nav-start|dr-enter|dr-exit|dr-clamp|reroute|miss-turn-near|near-dest-reroute|startsay-|approach-|snap-o|gps-drop|straight-say|chime|guideline|audio-recover|resume-|arrive|live-(close|fail|stop|goaway))/;
 var NAVLOG_FLUSH_MS=2000;
 var NAVLOG_THROTTLE_MS={'reroute-hold':5000,'tnl-xp':5000,tollbranch:2000,softdir:2000,dispsnap:3000,hclamp:2000,'tnl-strict':2000,'tnl-lock':5000,'gps-drop':5000}; // 高頻度タグの間引き（他タグは間引かない）
 var _navLogBuf=null,_navLogDirty=false,_navLogFlushAt=0,_navLogThr={};
@@ -10653,7 +10664,11 @@ function beginNavigation(){
   // ★ログリセット(v14): 案内開始ボタンでのみ走行ログを消す。startNavigation() はリルート時にも
   //   走るため、そちらに入れると1回の走行のログが分断される。ここなら直後の
   //   calcRouteAndStartNav→attachPathToSteps が走るので実走ルートの tollspan は残る。
+  //   直前の会話の切断などは、後から調べられるよう重要ログに残す（p:1＝案内開始より前の記録）。
+  var _keepLg=[];
+  try{_keepLg=_navLogLoad().filter(function(x){return /^(live-(close|fail|stop|goaway)|arrive|boot|net|life)$/.test(x.tag);}).slice(-15);}catch(_lk){}
   try{navLogClear();}catch(_lce){}
+  try{_keepLg.forEach(function(x){_navKeyPush({t:x.t,tag:x.tag,d:Object.assign({},x.d||{},{p:1})});});}catch(_lk2){}
   STATE._exitSaid={}; STATE._exitSoonSaid={}; STATE._exitProg=null; // ★EXITSAY: 出口の発話済みフラグも新しい走行でリセット
   setNavInstruction('📡','現在地を取得中...','');
   // DeviceOrientationEvent.requestPermission()はonHereBtn()で取得済みのため
@@ -11913,7 +11928,12 @@ function startGpsTracking(map,destGeo,fromStepIdx){
       //   （途中ステップの通過取りこぼしで最終レグに乗れず到着しない問題の保険）
       if(STATE.navActive&&!STATE.navPaused&&destGeo&&!STATE._waypointMainDest){
         var _dGlobal=google.maps.geometry.spherical.computeDistanceBetween(cur,new google.maps.LatLng(destGeo.lat,destGeo.lng));
-        if(_dGlobal<=ARRIVE_GLOBAL_M){onArrival();return;}
+        if(!_arriveTuned()&&_dGlobal<=ARRIVE_GLOBAL_M){onArrival('near');return;}
+      }
+      if(!pos._dr&&_arriveTuned()&&STATE.navActive&&!STATE.navPaused&&destGeo&&!STATE.rerouteInProgress){
+        var _arW='';
+        try{_arW=_arriveTick(cur,destGeo,(pos.coords.speed||0)*3.6,pos.coords.accuracy);}catch(_are){}
+        if(_arW){onArrival(_arW);return;}
       }
       // ★⑨ リルート中は旧ルートの案内発話・ステップ進行を全て停止
       //   （旧実装はcheckOffRouteのみガードしており、再計算待ちの約2秒間に
@@ -12680,18 +12700,9 @@ function startGpsTracking(map,destGeo,fromStepIdx){
           }else{
             // 到着チェック: 寄り道ルートの場合はメイン目的地に切り替え
             if(STATE._waypointMainDest){
-              var mainDest=STATE._waypointMainDest;STATE._waypointMainDest=null;
-              var mainName=STATE._waypointMainDestName||'目的地';STATE._waypointMainDestName=null;
-              pauseNav();
-              // ★経由地→最終目的地: 再開ボタンで現在地から最終目的地へルートを引き直して案内する
-              STATE._resumeMainPending={name:mainName, geo:mainDest};
-              var msgWP=(STATE.currentDest||'寄り道地点')+'に到着しました。案内再開ボタンを押すと、'+mainName+'への案内を再開します。';
-              speakTTS(msgWP); showAiBubble(msgWP);
-              setNavInstruction('▶','「案内再開」で'+mainName+'へ','');
-              STATE.currentDestGeo=mainDest;
-              STATE._phase3=false; // ★フェーズ3: メイン目的地へ切替＝残距離が伸びるためラッチ解除
+              _arriveWaypoint();
               // ⏸状態でユーザーに再開を委ねる
-            }else{onArrival();}
+            }else{onArrival('end');}
           }
         }
         // ★修正⑥: 最終ステップ走行中に110m以内で施設内到着チェック（onArrival後は不要）
@@ -12773,14 +12784,87 @@ function startGpsTracking(map,destGeo,fromStepIdx){
   },1000);
 }
 
-function onArrival(){
+// 空港・フェリー乗り場へ向かう途中は、到着後の手続きガイドへ早めに切り替えるため前の判定のまま
+function _arriveTuned(){
+  if(!ARRIVE_TUNE_ENABLE)return false;
+  try{if(typeof INTL!=='undefined'&&((INTL.guide&&INTL.guide.stage==='drive')||(INTL.ferry&&INTL.ferry.stage==='drive')))return false;}catch(e){}
+  return true;
+}
+// 今いる区間の青線について、終わりまでの残り(rem)と線からの横ずれ(side)を m で返す
+function _arriveOnStep(cur,step){
+  var G=google.maps.geometry.spherical,pa=step&&step.path;
+  if(!pa||pa.length<2){var e=step&&step.end_location;return e?{rem:G.computeDistanceBetween(cur,e),side:0}:null;}
+  var best=Infinity,rem=0,tail=0;
+  for(var i=pa.length-2;i>=0;i--){
+    var d=distToSegment(cur,pa[i],pa[i+1]),L=G.computeDistanceBetween(pa[i],pa[i+1]);
+    if(d<best){
+      best=d;
+      var b=G.computeDistanceBetween(cur,pa[i+1]);
+      rem=tail+Math.min(L,Math.sqrt(Math.max(0,b*b-d*d)));
+    }
+    tail+=L;
+  }
+  return {rem:rem,side:best};
+}
+// 到着したかを調べ、理由（空なら未到着）を返す。実際のGPSの位置だけで呼ぶ。
+function _arriveTick(cur,destGeo,kmh,acc){
+  var steps=STATE.routeSteps||[];if(!steps.length)return '';
+  var G=google.maps.geometry.spherical,now=Date.now();
+  var d=G.computeDistanceBetween(cur,new google.maps.LatLng(destGeo.lat,destGeo.lng));
+  var key=(STATE._routeGen||0)+'/'+destGeo.lat+','+destGeo.lng,a=STATE._arr;
+  if(!a||a.key!==key)a=STATE._arr={key:key,min:Infinity,pass:0,side:0,at:cur,since:now};
+  if(G.computeDistanceBetween(cur,a.at)>ARRIVE_STILL_M){a.at=cur;a.since=now;}
+  if(d<a.min)a.min=d;
+  if(typeof acc==='number'&&acc>ARRIVE_ACC_MAX_M)return ''; // 位置があいまいな時は決めない
+  var last=STATE.stepIdx>=steps.length-1;
+  var o=_arriveOnStep(cur,steps[Math.min(STATE.stepIdx,steps.length-1)])||{rem:Infinity,side:0};
+  a.d=Math.round(d);a.rem=Math.round(o.rem);a.off=Math.round(o.side);a.spd=Math.round(kmh);
+  if(d<=ARRIVE_PIN_M)return 'pin';
+  var lead=Math.max(ARRIVE_LEAD_MIN_M,Math.min(ARRIVE_LEAD_MAX_M,kmh/3.6*ARRIVE_LEAD_SEC));
+  if(last&&o.side<=OFF_ROUTE_THRESHOLD_M&&o.rem<=lead)return 'line-end';
+  // 最後の曲がりより手前では、前と同じ45m以内に近づいた時だけを対象にする
+  var near=last?ARRIVE_PASS_NEAR_M:ARRIVE_GLOBAL_M;
+  a.pass=(a.min<=near&&d>a.min+ARRIVE_PASS_GROW_M&&(!last||o.rem<=ARRIVE_PASS_NEAR_M))?a.pass+1:0;
+  if(a.pass>=2)return 'pass';
+  var zone=last?ARRIVE_ZONE_M:ARRIVE_GLOBAL_M;
+  a.side=(d<=zone&&o.side>ARRIVE_SIDE_M&&kmh<ARRIVE_SIDE_KMH)?a.side+1:0;
+  if(a.side>=3)return 'park';
+  if(d<=zone&&now-a.since>=((last&&d<=ARRIVE_STOP_M)?ARRIVE_STOP_MS:ARRIVE_STOP_FAR_MS))return 'stop';
+  return '';
+}
+// 寄り道先に着いた: 一時停止し、「案内再開」で元の目的地へ
+function _arriveWaypoint(){
+  var mainDest=STATE._waypointMainDest;STATE._waypointMainDest=null;
+  var mainName=STATE._waypointMainDestName||'目的地';STATE._waypointMainDestName=null;
+  pauseNav();
+  // ★経由地→最終目的地: 再開ボタンで現在地から最終目的地へルートを引き直して案内する
+  STATE._resumeMainPending={name:mainName, geo:mainDest};
+  var msgWP=(STATE.currentDest||'寄り道地点')+'に到着しました。案内再開ボタンを押すと、'+mainName+'への案内を再開します。';
+  speakTTS(msgWP); showAiBubble(msgWP);
+  setNavInstruction('▶','「案内再開」で'+mainName+'へ','');
+  STATE.currentDestGeo=mainDest;
+  STATE._phase3=false; // ★フェーズ3: メイン目的地へ切替＝残距離が伸びるためラッチ解除
+}
+function onArrival(why){
   if(STATE._drActive)return; // ★対策A: 推定走行中は到着確定しない（実fix復帰を待つ。DR状態は維持）
+  try{var _ar=STATE._arr||{};_navLog('arrive',{why:why||'park-road',d:_ar.d,rem:_ar.rem,off:_ar.off,spd:_ar.spd,wp:STATE._waypointMainDest?1:0});}catch(_arl){}
+  if(STATE._waypointMainDest){_arriveWaypoint();return;} // 寄り道先で案内全体を終わらせない
   if(STATE._drTimer){clearInterval(STATE._drTimer);STATE._drTimer=null;}
   STATE.navActive=false;STATE.navStarted=false;
   if(STATE.watchId){navigator.geolocation.clearWatch(STATE.watchId);STATE.watchId=null;}
-  setNavInstruction('🏁','目的地に到着','');
-  speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');
+  if(_arriveIsFacility()){
+    setNavInstruction('🏁','施設に到着','');
+    speakTTS('施設内に到着しました。ルートガイドを終了します。お疲れ様でした。');
+  }else{
+    setNavInstruction('🏁','目的地に到着','');
+    speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');
+  }
   setTimeout(exitNav,6000);
+}
+// ★実際の施設(POI)のみ施設内扱い。住所・通常地点は「目的地に到着」
+function _arriveIsFacility(){
+  var dn=STATE.currentDest||'',t=STATE.currentDestTypes;
+  return (dn!=='自宅'&&dn!=='現在地')&&!!t&&(t.indexOf('establishment')>=0||t.indexOf('point_of_interest')>=0);
 }
 
 // ★修正⑥: 施設内到着判定（最終ステップ到達後、150m以内で案内終了）
@@ -12791,21 +12875,8 @@ function checkFacilityArrival(cur,destGeo){
   var dist=google.maps.geometry.spherical.computeDistanceBetween(
     cur,new google.maps.LatLng(destGeo.lat,destGeo.lng)
   );
-  if(dist<110){ // ★到着早すぎ修正: 150→110m（直進接近で約30m奥＝手前で切れず、より現地で到着発話）
-    STATE.navActive=false;STATE.navStarted=false;
-    if(STATE.watchId){navigator.geolocation.clearWatch(STATE.watchId);STATE.watchId=null;}
-    var dn=STATE.currentDest||'';
-    var t=STATE.currentDestTypes;
-    // ★実際の施設(POI)のみ施設内扱い。住所・通常地点は「目的地に到着」
-    var isFacility=(dn!=='自宅'&&dn!=='現在地')&&!!t&&(t.indexOf('establishment')>=0||t.indexOf('point_of_interest')>=0);
-    if(isFacility){
-      setNavInstruction('🏁','施設に到着','');
-      speakTTS('施設内に到着しました。ルートガイドを終了します。お疲れ様でした。');
-    }else{
-      setNavInstruction('🏁','目的地に到着','');
-      speakTTS('目的地に到着しました。ルートガイドを終了します。お疲れ様でした。');
-    }
-    setTimeout(exitNav,6000);
+  if(!_arriveTuned()&&dist<110){
+    onArrival('near110');
     return true;
   }
   return false;
