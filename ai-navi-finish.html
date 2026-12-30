@@ -3281,13 +3281,21 @@ function unlockAudio(){
   try{ prefetchCoreTts(); }catch(e){} // ★TTS恒久化: 通信のある時に定型フレーズを先読みキャッシュ
 }
 
-// ホーム画面の地球儀を触った操作か。音の解錠・復帰は iPhone で画面が一瞬止まるので、
-// 地球を回す操作では行わない（ボタンや入力欄を触った時に行う）。
-function _onGlobe(e){
-  try{ return !!(e&&e.target&&e.target.closest&&e.target.closest('#globe-wrap')); }catch(_og){ return false; }
+// 音の解錠・復帰は iPhone で画面が1秒以上止まることがあるので、ホーム画面では必要な時だけ行う。
+// 地球儀とその周り（何も無い所・題名）を触った時と、指を払った時は行わない（ボタンや入力欄を押した時に行う）。
+var _tapX=0,_tapY=0,_tapMoved=false;
+document.addEventListener('touchstart',function(e){var t=e.changedTouches&&e.changedTouches[0];if(t){_tapX=t.clientX;_tapY=t.clientY;_tapMoved=false;}},{passive:true,capture:true});
+document.addEventListener('touchmove',function(e){var t=e.changedTouches&&e.changedTouches[0];if(t&&Math.hypot(t.clientX-_tapX,t.clientY-_tapY)>12)_tapMoved=true;},{passive:true,capture:true});
+function _quietTouch(e){
+  try{
+    var app=document.getElementById('app'),t=e&&e.target;
+    if(!app||app.style.display==='none'||!t||!t.closest) return false; // 案内中は今までどおり
+    if(e.type==='touchend'&&_tapMoved) return true;
+    return t===document.documentElement||t===document.body||/^(app|home-stars|input-area|input-label|input-row|status)$/.test(t.id||'')||!!t.closest('#globe-wrap,#title-wrap');
+  }catch(_og){ return false; }
 }
 document.addEventListener('touchstart', function onFirstTouch(e){
-  if(_onGlobe(e)) return; // 次に別の所を触った時に解錠する
+  if(_quietTouch(e)) return; // 次に別の所を触った時に解錠する
   document.removeEventListener('touchstart', onFirstTouch);
   unlockAudio();
 }, {passive: true});
@@ -3329,7 +3337,8 @@ try{
   }
 }catch(e){}
 // 画面操作でも確実に復帰（初回unlockとは別の常設リスナ）
-document.addEventListener('pointerdown', function(){
+document.addEventListener('pointerdown', function(e){
+  if(_quietTouch(e)) return;
   if(STATE.navActive || (typeof CHAT!=='undefined' && CHAT.active)) reviveAudioRoute();
   // ★v51: チャイムが鳴らなかった後の最初のタップで音源を解錠し直す（引きずり防止）
   try{ if(_chimeFbBad) _chimeArm('tap'); }catch(e){}
@@ -3449,7 +3458,7 @@ function _audioHintShow(on){
 // iOSで音の解錠に効くのは touchend / click。音声が死んでいる時のタップで丸ごと復帰させる。
 function _onGestureAudio(e){
   try{
-    if(_onGlobe(e)) return;
+    if(_quietTouch(e)) return;
     if(typeof CHAT!=='undefined' && CHAT.active) return; // マイク聞き取り中のセッションは触らない
     if(!STATE.audioUnlocked || _audioBroken()) recoverAudioSession('tap',false);
   }catch(e){}
@@ -9949,9 +9958,10 @@ var globe=(function(){
   }
   if(GLOBE_DRAG){
     wrap.addEventListener('pointerdown',function(e){
-      if(drag||!spinning||!earth.ready()||(e.pointerType==='mouse'&&e.button!==0))return;
+      if(!spinning||!earth.ready()||(e.pointerType==='mouse'&&e.button!==0))return;
       var b=wrap.getBoundingClientRect(),R=b.width/2;
       if(Math.hypot(e.clientX-b.left-R,e.clientY-b.top-R)>R*1.05)return; // 丸い地球の上だけ
+      // 前の指が残っていても、新しく触れた指に引き継ぐ（指を離した知らせが届かないと、止まったままになるため）
       drag={id:e.pointerId,x:e.clientX,y:e.clientY,t:e.timeStamp,R:R,on:false};
       try{wrap.setPointerCapture(e.pointerId);}catch(_pc){}
     });
@@ -9968,6 +9978,10 @@ var globe=(function(){
       drag.x=e.clientX;drag.y=e.clientY;drag.t=now;
     });
     ['pointerup','pointercancel','lostpointercapture'].forEach(function(ev){wrap.addEventListener(ev,drop);});
+    // 画面から指が全部離れたのに回し中のままなら、解除する
+    ['touchend','touchcancel'].forEach(function(ev){document.addEventListener(ev,function(e){
+      if(drag&&!(e.touches&&e.touches.length)){var g=drag;setTimeout(function(){if(drag===g){drag=null;backAt=performance.now()+BACK_MS;}},60);}
+    },{passive:true,capture:true});});
   }
   function render(now){
     requestAnimationFrame(render);
