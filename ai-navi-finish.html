@@ -6188,8 +6188,9 @@ function _rvDropBehind(cur, heading, speed){
 // 通過判定: ①近づいた点 ②今のルート上で現在地より手前にある点 ③それより前の点
 function _rvMarkPassed(cur){
   var rv=STATE.routeVia; if(!rv||!cur||!cur.lat) return;
-  var path=[];
-  (STATE.routeSteps||[]).forEach(function(st){ var p=_rvPath(st); for(var i=0;i<p.length;i++) path.push(_rvLL(p[i])); });
+  var path=[], stp=STATE.routeSteps||[], old=!stp.length&&rv.oldPath; // 再開した直後は、落ちる前のルートの道筋で調べる
+  if(old) path=rv.oldPath;
+  stp.forEach(function(st){ var p=_rvPath(st); for(var i=0;i<p.length;i++) path.push(_rvLL(p[i])); });
   // 点をルートの線分に射影し、出発点からの距離(m)を返す（lim m 以上離れていれば -1）
   var cum=[0]; for(var a=1;a<path.length;a++) cum.push(cum[a-1]+_liveDistM(path[a-1].lat,path[a-1].lng,path[a].lat,path[a].lng));
   var along=function(pt, lim){
@@ -6202,7 +6203,7 @@ function _rvMarkPassed(cur){
     }
     return bd<=lim?best:-1;
   };
-  var cs=path.length>1?along(cur, 800):-1, last=-1;
+  var cs=path.length>1?along(cur, old?3000:800):-1, last=-1;
   rv.points.forEach(function(p,k){
     if(p.passed){ last=k; return; }
     if(_liveDistM(cur.lat,cur.lng,p.lat,p.lng)<=ROUTE_VIA_PASS_M){ p.passed=true; last=k; return; }
@@ -7410,6 +7411,22 @@ var ROUTE_LINE_WAIT_MS=140;  // 拡大率の変化が止まってから太さを
 //         ページごと落ちる一因と考えられる（縮小では太さが6pxのまま変わらないので落ちない）。
 //   今:   太くするのは画面の近くの区間だけ。離れた区間は6pxのまま。ROUTE_SPLIT=false で前の動きに戻る。
 var ROUTE_SPLIT=true, RL_CHUNK_M=5000, RL_NEAR_M=3000, RL_BASE_W=6;
+var RL_THIN_M=8; // 離れた区間は、線のずれがこの距離に収まる範囲で点を間引く（縮小した時の重さを減らす）
+function _rlThin(path){
+  if(path.length<3)return path;
+  var kx=111320*Math.cos(path[0].lat()*Math.PI/180),ky=111320,x=[],y=[],keep=[],stack=[[0,path.length-1]];
+  path.forEach(function(q){x.push(q.lng()*kx);y.push(q.lat()*ky);});
+  keep[0]=keep[path.length-1]=true;
+  while(stack.length){
+    var se=stack.pop(),a=se[0],b=se[1],dx=x[b]-x[a],dy=y[b]-y[a],L=dx*dx+dy*dy,m=0,mi=-1;
+    for(var i=a+1;i<b;i++){
+      var t=L?Math.max(0,Math.min(1,((x[i]-x[a])*dx+(y[i]-y[a])*dy)/L)):0,ex=x[i]-x[a]-dx*t,ey=y[i]-y[a]-dy*t,d=ex*ex+ey*ey;
+      if(d>m){m=d;mi=i;}
+    }
+    if(m>RL_THIN_M*RL_THIN_M){keep[mi]=true;stack.push([a,mi],[mi,b]);}
+  }
+  return path.filter(function(q,i){return keep[i];});
+}
 function _rlMeters(a,b){var k=111320,x=(b.lng()-a.lng())*k*Math.cos((a.lat()+b.lat())*Math.PI/360),y=(b.lat()-a.lat())*k;return Math.sqrt(x*x+y*y);}
 function _rlNewLine(o){
   if(!ROUTE_SPLIT)return new google.maps.Polyline(o);
@@ -7424,10 +7441,12 @@ function _rlNewLine(o){
     return (STATE.lastLat!=null)?{lat:STATE.lastLat,lng:STATE.lastLng}:null;
   }
   function weights(){
-    var at=(w>RL_BASE_W&&list.length>1)?center():null;
+    var at=list.length>1?center():null;
     list.forEach(function(c){
-      var v=(list.length<2||w<=RL_BASE_W||!at||near(c,at))?w:RL_BASE_W;
-      if(v!==c.v){c.v=v;c.ln.setOptions({strokeWeight:v});}
+      var full=!at||near(c,at),v=full?w:RL_BASE_W,o={},ch=false;
+      if(v!==c.v){c.v=v;o.strokeWeight=v;ch=true;}
+      if(full!==c.full){c.full=full;o.path=full?c.path:c.thin;ch=true;}
+      if(ch)c.ln.setOptions(o);
     });
   }
   return {
@@ -7438,7 +7457,7 @@ function _rlNewLine(o){
         if(cur.length<2)return;
         var b={n:-90,s:90,e:-180,w:180};
         cur.forEach(function(q){var a=q.lat(),g=q.lng();if(a>b.n)b.n=a;if(a<b.s)b.s=a;if(g>b.e)b.e=g;if(g<b.w)b.w=g;});
-        b.v=RL_BASE_W;b.path=cur;list.push(b);
+        b.v=RL_BASE_W;b.path=cur;b.thin=_rlThin(cur);b.full=false;list.push(b);
       }
       path.forEach(function(q){
         if(cur.length)len+=_rlMeters(cur[cur.length-1],q);
@@ -7446,7 +7465,7 @@ function _rlNewLine(o){
         if(len>=RL_CHUNK_M){push();cur=[q];len=0;}
       });
       push();
-      list.forEach(function(c){c.ln=new google.maps.Polyline(Object.assign({},opt,{path:c.path,strokeWeight:c.v}));delete c.path;});
+      list.forEach(function(c){c.ln=new google.maps.Polyline(Object.assign({},opt,{path:c.thin,strokeWeight:c.v}));});
       weights();
     },
     setMap:function(m){opt.map=m||null;list.forEach(function(c){c.ln.setMap(opt.map);});},
@@ -7457,7 +7476,8 @@ function _rlNewLine(o){
       weights();
     },
     refresh:weights,
-    count:function(){return list.length;}
+    count:function(){return list.length;},
+    points:function(){return list.reduce(function(n,c){return n+(c.full?c.path:c.thin).length;},0);}
   };
 }
 // 走って次の区間に近づいたら太くする
@@ -7524,18 +7544,40 @@ function applyUserZoom(z){
 var _ztLast=null;
 function _zoomTrace(map,z){
   var n=Math.floor(z);if(n===_ztLast)return;_ztLast=n;
-  if(!STATE.navActive||!(z>=17))return;
+  if(!STATE.navActive)return;
   try{
     var el=document.getElementById('maps-div'),l=STATE.directionsRenderer&&STATE.directionsRenderer._rlLine;
-    _navLog('zoomin',{z:n,px:el?(el.offsetWidth+'x'+el.offsetHeight):'',ln:(l&&l.count)?l.count():1});_navLogFlush(true);
+    _navLog('zoomin',{z:n,px:el?(el.offsetWidth+'x'+el.offsetHeight):'',ln:(l&&l.count)?l.count():1,pt:(l&&l.points)?l.points():0});_navLogFlush(true);
   }catch(e){}
 }
+// ★指でつまんで一気に縮小すると、広い範囲の地図を何段も同時に読み込んで重くなり、ページごと落ちることがある。
+//   1回のつまむ操作で縮小できるのは PINCH_OUT_MAX 段までにする（続けてつまめば、さらに縮小できる）。0 で制限なし。
+var PINCH_OUT_MAX=3, PINCH_FREE_MS=500;
+var _pinch=null;
+function _pinchFree(){
+  if(!_pinch)return;
+  var p=_pinch;_pinch=null;clearTimeout(p.t);
+  programmaticSetOptions(p.map,{minZoom:ZOOM_MIN});
+}
+document.addEventListener('touchstart',function(e){
+  var map=STATE.currentMap;
+  if(!PINCH_OUT_MAX||!map||!e.touches||e.touches.length<2||!e.target||!e.target.closest||!e.target.closest('#maps-container'))return;
+  if(_pinch){clearTimeout(_pinch.t);_pinch.t=0;if(_pinch.map!==map)_pinchFree();}
+  var z;try{z=map.getZoom();}catch(_e){}
+  if(typeof z!=='number')return;
+  _pinch={map:map,t:0};
+  programmaticSetOptions(map,{minZoom:Math.max(ZOOM_MIN,z-PINCH_OUT_MAX)});
+},{passive:true,capture:true});
+['touchend','touchcancel'].forEach(function(ev){document.addEventListener(ev,function(e){
+  if(!_pinch||(e.touches&&e.touches.length>1))return;
+  clearTimeout(_pinch.t);_pinch.t=setTimeout(_pinchFree,PINCH_FREE_MS); // 離した後の勢いが止まるまで待つ
+},{passive:true,capture:true});});
 function attachInteractionListeners(map){
   if(!map||!window.google||!google.maps) return;
   google.maps.event.clearListeners(map,'zoom_changed');
   google.maps.event.clearListeners(map,'dragstart');
   google.maps.event.clearListeners(map,'dragend');
-  try{programmaticSetOptions(map,{maxZoom:ZOOM_MAX});}catch(e){} // 指でも＋ボタンの上限より先へは拡大しない（重くなるため）
+  try{programmaticSetOptions(map,{maxZoom:ZOOM_MAX,minZoom:ZOOM_MIN});}catch(e){} // 指でも＋−ボタンの上限・下限までにする（重くなるため）
   map.addListener('zoom_changed',function(){var z=map.getZoom();if(typeof z!=='number')return;_zoomTrace(map,z);refreshRouteLineWeight();if(_szZoomChanged(z))return;if(STATE._progZoomUntil&&Date.now()<STATE._progZoomUntil)return;STATE.userZoom=z;if(STATE.freeRoamMode){if(STATE._freeZoomSaveTimer)clearTimeout(STATE._freeZoomSaveTimer);STATE._freeZoomSaveTimer=setTimeout(function(){saveSt({savedZoom:z});},400);}});
   map.addListener('dragstart',function(){STATE.userPanActive=true;if(STATE.userPanTimer){clearTimeout(STATE.userPanTimer);STATE.userPanTimer=null;}});
   map.addListener('dragend',function(){if(STATE.userPanTimer)clearTimeout(STATE.userPanTimer);STATE.userPanTimer=setTimeout(function(){STATE.userPanActive=false;STATE.userPanTimer=null;},USER_PAN_RECENTER_MS);});
@@ -10255,16 +10297,61 @@ function startZoomFlow(dest,mode,geoData){
 //   保存するのは目的地の名前と座標だけ（ルートは復帰時に引き直す＝現在地から最適）。
 // ============================================================
 var TRIP_KEY='ainavi_trip', TRIP_TTL_MS=60*60*1000; // 1時間以内の中断だけ復帰候補にする
+//   経由する道路の指定・一般道路の指定・寄り道の元の目的地も一緒に保存し、再開した時に引き継ぐ。
+var TRIP_PATH_KEY='ainavi_trip_path', TRIP_PATH_STEP_M=200, TRIP_VIA_ENABLE=true;
+var _tripPathAt=null;
+function _tripSame(a,b){return !!(a&&b&&_liveDistM(a.lat,a.lng,b.lat,b.lng)<=ROUTE_VIA_DEST_MATCH_M);}
 function _navSaveTrip(){
   try{
-    if(!STATE.navActive||!STATE.currentDest||!STATE.currentDestGeo)return;
-    localStorage.setItem(TRIP_KEY,JSON.stringify({
-      d:String(STATE.currentDest).slice(0,60),
-      la:STATE.currentDestGeo.lat,ln:STATE.currentDestGeo.lng,
-      st:STATE.stepIdx||0,t:Date.now()}));
+    var pend=STATE._resumeMainPending, geo=pend?pend.geo:STATE.currentDestGeo, nm=pend?pend.name:STATE.currentDest; // 寄り道先に着いて待っている間は、元の目的地
+    if(!(STATE.navActive||pend)||!nm||!geo)return;
+    var o={d:String(nm).slice(0,60),la:geo.lat,ln:geo.lng,st:STATE.stepIdx||0,t:Date.now()};
+    if(TRIP_VIA_ENABLE){
+      if(!pend&&STATE.currentDestTypes)o.ty=STATE.currentDestTypes;
+      if(STATE.routePref&&STATE.routePref.general)o.gen=1;
+      if(!pend&&STATE._waypointMainDest)o.main={d:String(STATE._waypointMainDestName||'目的地').slice(0,60),la:STATE._waypointMainDest.lat,ln:STATE._waypointMainDest.lng};
+      var rv=STATE.routeVia;
+      if(rv){
+        var here=!pend&&!STATE._waypointMainDest&&_tripSame(rv.dest,geo);
+        if(here&&STATE.lastLat&&STATE.lastLng)_rvMarkPassed({lat:STATE.lastLat,lng:STATE.lastLng}); // 通り過ぎた経由点に印を付けてから保存
+        o.via={dest:rv.dest,road:rv.road,kw:rv.kw,points:rv.points.map(function(p){return {lat:p.lat,lng:p.lng,passed:!!p.passed};})};
+        if(here)_navSaveTripPath();
+      }
+    }
+    localStorage.setItem(TRIP_KEY,JSON.stringify(o));
   }catch(e){}
 }
-function _navClearTrip(){try{localStorage.removeItem(TRIP_KEY);}catch(e){}}
+// 今のルートの道筋を約200mおきに保存する（ルートが変わった時だけ）。
+// 落ちた後も走り続けてから再開した時に、どの経由点を通り過ぎたかを調べるため。
+function _navSaveTripPath(){
+  var st=STATE.routeSteps;if(!st||!st.length||st===_tripPathAt)return;
+  _tripPathAt=st;
+  var out=[],prev=null,q=null;
+  st.forEach(function(x){_rvPath(x).forEach(function(pt){
+    q=_rvLL(pt);
+    if(!prev||_liveDistM(prev.lat,prev.lng,q.lat,q.lng)>=TRIP_PATH_STEP_M){out.push(+q.lat.toFixed(4),+q.lng.toFixed(4));prev=q;}
+  });});
+  if(q&&q!==prev)out.push(+q.lat.toFixed(4),+q.lng.toFixed(4));
+  localStorage.setItem(TRIP_PATH_KEY,JSON.stringify(out));
+}
+// 保存しておいた指定を戻す
+function _navRestoreTrip(o){
+  if(!TRIP_VIA_ENABLE)return;
+  STATE.currentDestTypes=o.ty||null;
+  STATE.routePref=o.gen?{general:true}:null;
+  if(o.main){STATE._waypointMainDest={lat:o.main.la,lng:o.main.ln};STATE._waypointMainDestName=o.main.d;}
+  STATE.routeVia=null;
+  if(o.via&&o.via.dest&&o.via.points&&o.via.points.length){
+    var rv=o.via,old=null;
+    try{
+      var a=JSON.parse(localStorage.getItem(TRIP_PATH_KEY)||'[]');
+      if(a.length>3){old=[];for(var i=0;i+1<a.length;i+=2)old.push({lat:a[i],lng:a[i+1]});}
+    }catch(e){}
+    STATE.routeVia={dest:rv.dest,road:rv.road,kw:rv.kw,points:rv.points,oldPath:old};
+  }
+  _navLog('resume-via',{kw:STATE.routeVia?STATE.routeVia.kw:'',n:STATE.routeVia?STATE.routeVia.points.filter(function(p){return !p.passed;}).length:0,gen:o.gen||0,wp:o.main?1:0});
+}
+function _navClearTrip(){_tripPathAt=null;try{localStorage.removeItem(TRIP_KEY);localStorage.removeItem(TRIP_PATH_KEY);}catch(e){}}
 function _navLoadTrip(){
   try{
     var r=localStorage.getItem(TRIP_KEY);if(!r)return null;
@@ -10324,10 +10411,10 @@ function _navOfferResume(){
     var mins=Math.round((Date.now()-o.t)/60000);
     _navLog('resume-offer',{d:String(o.d).slice(0,16),min:mins,st:o.st||0});
     setTimeout(function(){
-      _askResume('前回の案内が中断されています。\n\n「'+o.d+'」への案内を再開しますか？',function(){
+      _askResume('前回の案内が中断されています。\n\n「'+o.d+'」'+(o.main?'に寄って「'+o.main.d+'」':(o.via&&o.via.points&&o.via.points.some(function(p){return !p.passed;}))?'（'+o.via.kw+'経由）':'')+'への案内を再開しますか？',function(){
         _navLog('resume-yes',{});
         STATE._resumeAutoStart=true; // 目的地プレビューが整い次第、自動で案内開始まで進める
-        _navClearTrip();
+        try{_navRestoreTrip(o);}catch(_nr){} // 保存は消さない: 案内が始まる前にまた落ちても、もう一度再開できる
         try{startLiveNav(o.d,{lat:o.la,lng:o.ln});}
         catch(e){STATE._resumeAutoStart=false;_navLog('resume-err',{m:String(e&&e.message||'').slice(0,40)});}
       },function(){
@@ -10806,7 +10893,7 @@ function beginNavigation(){
   //   calcRouteAndStartNav→attachPathToSteps が走るので実走ルートの tollspan は残る。
   //   直前の会話の切断などは、後から調べられるよう重要ログに残す（p:1＝案内開始より前の記録）。
   var _keepLg=[];
-  try{_keepLg=_navLogLoad().filter(function(x){return /^(live-(close|fail|stop|goaway)|arrive|boot|net|life)$/.test(x.tag);}).slice(-15);}catch(_lk){}
+  try{_keepLg=_navLogLoad().filter(function(x){return /^(live-(close|fail|stop|goaway)|arrive|boot|net|life|zoomin|resume-(offer|yes|via))$/.test(x.tag);}).slice(-25);}catch(_lk){}
   try{navLogClear();}catch(_lce){}
   try{_keepLg.forEach(function(x){_navKeyPush({t:x.t,tag:x.tag,d:Object.assign({},x.d||{},{p:1})});});}catch(_lk2){}
   STATE._exitSaid={}; STATE._exitSoonSaid={}; STATE._exitProg=null; // ★EXITSAY: 出口の発話済みフラグも新しい走行でリセット
@@ -12984,6 +13071,7 @@ function _arriveWaypoint(){
   setNavInstruction('▶','「案内再開」で'+mainName+'へ','');
   STATE.currentDestGeo=mainDest;
   STATE._phase3=false; // ★フェーズ3: メイン目的地へ切替＝残距離が伸びるためラッチ解除
+  try{_navSaveTrip();}catch(_ws){}
 }
 function onArrival(why){
   if(STATE._drActive)return; // ★対策A: 推定走行中は到着確定しない（実fix復帰を待つ。DR状態は維持）
