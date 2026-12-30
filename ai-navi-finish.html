@@ -7405,6 +7405,63 @@ var ROUTE_LINE_OWN=true;
 var ROUTE_LINE_WAIT_MS=140;  // 拡大率の変化が止まってから太さを書き換えるまで
 //   ★実機(iPhone・停車中)で、50m以上に拡大しても線の太さだけ変わり地図が拡大しないことがあった。
 //     地図の拡大アニメーションの途中で線を書き換えていたのが疑わしいので、必ず止まってから書き換える。
+// ★長いルートの線は約5kmごとに分けて引く。
+//   以前: 拡大するたびに全長（岐阜まで約370kmなど）を太く書き直していて、iPhoneが重さに耐えられず
+//         ページごと落ちる一因と考えられる（縮小では太さが6pxのまま変わらないので落ちない）。
+//   今:   太くするのは画面の近くの区間だけ。離れた区間は6pxのまま。ROUTE_SPLIT=false で前の動きに戻る。
+var ROUTE_SPLIT=true, RL_CHUNK_M=5000, RL_NEAR_M=3000, RL_BASE_W=6;
+function _rlMeters(a,b){var k=111320,x=(b.lng()-a.lng())*k*Math.cos((a.lat()+b.lat())*Math.PI/360),y=(b.lat()-a.lat())*k;return Math.sqrt(x*x+y*y);}
+function _rlNewLine(o){
+  if(!ROUTE_SPLIT)return new google.maps.Polyline(o);
+  var opt=Object.assign({},o),list=[],w=o.strokeWeight||RL_BASE_W;delete opt.path;
+  function near(c,at){ // 区間を囲む四角までの距離
+    var ky=111320,kx=ky*Math.cos(at.lat*Math.PI/180);
+    var dy=Math.max(c.s-at.lat,0,at.lat-c.n)*ky,dx=Math.max(c.w-at.lng,0,at.lng-c.e)*kx;
+    return dx*dx+dy*dy<=RL_NEAR_M*RL_NEAR_M;
+  }
+  function center(){
+    try{var m=opt.map||STATE.currentMap,c=m&&m.getCenter();if(c&&typeof c.lat()==='number')return{lat:c.lat(),lng:c.lng()};}catch(e){}
+    return (STATE.lastLat!=null)?{lat:STATE.lastLat,lng:STATE.lastLng}:null;
+  }
+  function weights(){
+    var at=(w>RL_BASE_W&&list.length>1)?center():null;
+    list.forEach(function(c){
+      var v=(list.length<2||w<=RL_BASE_W||!at||near(c,at))?w:RL_BASE_W;
+      if(v!==c.v){c.v=v;c.ln.setOptions({strokeWeight:v});}
+    });
+  }
+  return {
+    setPath:function(path){
+      list.forEach(function(c){c.ln.setMap(null);});list=[];
+      var cur=[],len=0;
+      function push(){
+        if(cur.length<2)return;
+        var b={n:-90,s:90,e:-180,w:180};
+        cur.forEach(function(q){var a=q.lat(),g=q.lng();if(a>b.n)b.n=a;if(a<b.s)b.s=a;if(g>b.e)b.e=g;if(g<b.w)b.w=g;});
+        b.v=RL_BASE_W;b.path=cur;list.push(b);
+      }
+      path.forEach(function(q){
+        if(cur.length)len+=_rlMeters(cur[cur.length-1],q);
+        cur.push(q);
+        if(len>=RL_CHUNK_M){push();cur=[q];len=0;}
+      });
+      push();
+      list.forEach(function(c){c.ln=new google.maps.Polyline(Object.assign({},opt,{path:c.path,strokeWeight:c.v}));delete c.path;});
+      weights();
+    },
+    setMap:function(m){opt.map=m||null;list.forEach(function(c){c.ln.setMap(opt.map);});},
+    setOptions:function(o2){
+      var rest=Object.assign({},o2);
+      if(rest.strokeWeight!=null){w=rest.strokeWeight;delete rest.strokeWeight;}
+      if(Object.keys(rest).length){Object.assign(opt,rest);list.forEach(function(c){c.ln.setOptions(rest);});}
+      weights();
+    },
+    refresh:weights,
+    count:function(){return list.length;}
+  };
+}
+// 走って次の区間に近づいたら太くする
+setInterval(function(){try{var d=STATE.directionsRenderer,l=d&&d._rlLine;if(l&&l.refresh)l.refresh();}catch(e){}},2000);
 function newRouteRenderer(opts,color){
   color=color||'#00c8ff';
   var po={strokeColor:color,strokeOpacity:0.88,strokeWeight:routeLineWeight()};
@@ -7412,7 +7469,7 @@ function newRouteRenderer(opts,color){
   dr._rlColor=color;
   if(!ROUTE_LINE_OWN)return dr;
   try{
-    var ln=new google.maps.Polyline(Object.assign(_rlStroke(color),{strokeWeight:po.strokeWeight,clickable:false,map:opts.map||null}));
+    var ln=_rlNewLine(Object.assign(_rlStroke(color),{strokeWeight:po.strokeWeight,clickable:false,map:opts.map||null}));
     var setMap0=dr.setMap,setDir0=dr.setDirections;
     dr.setMap=function(m){setMap0.call(dr,m);ln.setMap(m||null);refreshRouteLineWeight();};
     dr.setDirections=function(res){
@@ -7463,12 +7520,23 @@ function applyUserZoom(z){
   setTimeout(function(){try{_navLog('zoombtn',{z:z,map:Math.round(STATE.currentMap.getZoom()*100)/100,rt:String(STATE.currentMap.getRenderingType()),cam:STATE._camTarget?1:0});}catch(e){}},700);
 }
 
+// 拡大率が1段変わるたびに記録し、すぐ保存する（ページごと落ちた時に、どこまで拡大していたかを残す）
+var _ztLast=null;
+function _zoomTrace(map,z){
+  var n=Math.floor(z);if(n===_ztLast)return;_ztLast=n;
+  if(!STATE.navActive||!(z>=17))return;
+  try{
+    var el=document.getElementById('maps-div'),l=STATE.directionsRenderer&&STATE.directionsRenderer._rlLine;
+    _navLog('zoomin',{z:n,px:el?(el.offsetWidth+'x'+el.offsetHeight):'',ln:(l&&l.count)?l.count():1});_navLogFlush(true);
+  }catch(e){}
+}
 function attachInteractionListeners(map){
   if(!map||!window.google||!google.maps) return;
   google.maps.event.clearListeners(map,'zoom_changed');
   google.maps.event.clearListeners(map,'dragstart');
   google.maps.event.clearListeners(map,'dragend');
-  map.addListener('zoom_changed',function(){var z=map.getZoom();if(typeof z!=='number')return;refreshRouteLineWeight();if(_szZoomChanged(z))return;if(STATE._progZoomUntil&&Date.now()<STATE._progZoomUntil)return;STATE.userZoom=z;if(STATE.freeRoamMode){if(STATE._freeZoomSaveTimer)clearTimeout(STATE._freeZoomSaveTimer);STATE._freeZoomSaveTimer=setTimeout(function(){saveSt({savedZoom:z});},400);}});
+  try{programmaticSetOptions(map,{maxZoom:ZOOM_MAX});}catch(e){} // 指でも＋ボタンの上限より先へは拡大しない（重くなるため）
+  map.addListener('zoom_changed',function(){var z=map.getZoom();if(typeof z!=='number')return;_zoomTrace(map,z);refreshRouteLineWeight();if(_szZoomChanged(z))return;if(STATE._progZoomUntil&&Date.now()<STATE._progZoomUntil)return;STATE.userZoom=z;if(STATE.freeRoamMode){if(STATE._freeZoomSaveTimer)clearTimeout(STATE._freeZoomSaveTimer);STATE._freeZoomSaveTimer=setTimeout(function(){saveSt({savedZoom:z});},400);}});
   map.addListener('dragstart',function(){STATE.userPanActive=true;if(STATE.userPanTimer){clearTimeout(STATE.userPanTimer);STATE.userPanTimer=null;}});
   map.addListener('dragend',function(){if(STATE.userPanTimer)clearTimeout(STATE.userPanTimer);STATE.userPanTimer=setTimeout(function(){STATE.userPanActive=false;STATE.userPanTimer=null;},USER_PAN_RECENTER_MS);});
 }
@@ -9926,7 +9994,12 @@ function makeEarth(canvas,fadeMs){
   canvas.addEventListener('webglcontextlost',function(e){e.preventDefault();ready=false;});
   canvas.addEventListener('webglcontextrestored',setup);
   setup();
+  var ext=null,off=0; // off: 0=使用中 1=片付け中 2=片付け済み
+  canvas.addEventListener('webglcontextlost',function(){if(off===1)off=2;});
   return{
+    // 案内中は使わないので、写真などを片付けて地図のために空ける。ホームに戻ったら作り直す
+    release:function(){if(off||!ready)return;ext=ext||gl.getExtension('WEBGL_lose_context');if(!ext)return;off=1;ready=false;try{ext.loseContext();}catch(e){off=0;}},
+    restore:function(){if(off!==2)return;off=0;try{ext.restoreContext();}catch(e){}},
     ready:function(){return ready;},
     refade:function(){t0=performance.now();},
     fading:function(){return performance.now()-t0<fadeMs+100;},
@@ -9942,7 +10015,7 @@ function makeEarth(canvas,fadeMs){
 var globe=(function(){
   var canvas=document.getElementById('globe-canvas'),earth=makeEarth(canvas,1500);
   if(!earth)return{rotateToTarget:function(){},startSpin:function(){}};
-  var SPIN=0.24,D2R=Math.PI/180,LAT0=22*D2R,last=0;
+  var SPIN=0.24,D2R=Math.PI/180,LAT0=22*D2R,last=0,hidAt=0;
   var lon=140*D2R,lat=LAT0,tLon=lon,tLat=LAT0,spinning=true;
   // 指（パソコンではマウス）で回す。目的地へ向いている間は受け付けない。GLOBE_DRAG=false で前の動きに戻る。
   var GLOBE_DRAG=true,LAT_MAX=89*D2R,V_MAX=6,BACK_MS=3000; // 離してから BACK_MS 後に傾きを元へ戻し始める
@@ -9986,7 +10059,12 @@ var globe=(function(){
   function render(now){
     requestAnimationFrame(render);
     var raw=(now-last)/1000,dt=Math.min(0.1,Math.max(0,raw));last=now;
-    if(!earth.ready()||canvas.offsetParent===null)return; // 案内中（ホームが隠れている間）は描かない
+    if(canvas.offsetParent===null){ // 案内中（ホームが隠れている間）は描かない
+      if(!hidAt)hidAt=now;else if(now-hidAt>3000)earth.release();
+      return;
+    }
+    hidAt=0;earth.restore();
+    if(!earth.ready())return;
     var k=1-Math.exp(-1.8*dt);
     if((drag||now<backAt)&&dt>=0.1&&now-lagAt>1000){lagAt=now;try{_navLog('globe-lag',{ms:Math.round(raw*1000),up:drag?0:1});}catch(_gl){}} // 回している間・離した直後(up:1)に描画が止まった記録
     if(drag&&drag.on){} // 指で回している間は自動で回さない
